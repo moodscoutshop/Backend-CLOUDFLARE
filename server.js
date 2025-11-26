@@ -9,7 +9,10 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
-app.use(cors());
+// ADD THIS AFTER: const app = express();
+app.use(cors({
+  origin: ['http://localhost:3000', 'https://your-frontend-app.vercel.app']
+}));
 app.use(bodyParser.json());
 
 // PostgreSQL Connection Pool
