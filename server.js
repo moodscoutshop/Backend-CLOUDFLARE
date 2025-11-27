@@ -19,7 +19,10 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: {
     rejectUnauthorized: false
-  }
+  },
+  connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 30000,
+  max: 10
 });
 
 // FIXED: Better connection handling
@@ -43,7 +46,24 @@ const testConnection = async () => {
 };
 testConnection();
 
-// ALL YOUR EXISTING ROUTES - COMPLETELY UNCHANGED
+// ADD THIS - Root endpoint to prevent 404s
+app.get('/', (req, res) => {
+  res.json({ 
+    message: 'MoodScout Backend API is running!',
+    status: 'OK',
+    database: 'Connected to waitlisters table',
+    endpoints: [
+      'POST /api/waitlist - Join waitlist',
+      'GET /api/waitlist - Get all waitlisters', 
+      'GET /api/waitlist/count - Get count',
+      'GET /api/waitlist/categories/stats - Category statistics',
+      'GET /api/etsy/search - Etsy search',
+      'GET /health - Health check'
+    ]
+  });
+});
+
+// ALL YOUR EXISTING ROUTES - WITH TABLE NAMES UPDATED TO waitlisters
 
 // POST - Add waitlister (UPDATED for multiple categories)
 app.post('/api/waitlist', async (req, res) => {
@@ -70,7 +90,7 @@ app.post('/api/waitlist', async (req, res) => {
 
   try {
     // Check if email already exists
-    const checkQuery = 'SELECT * FROM waitlist WHERE email = $1';
+    const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
     const checkResult = await pool.query(checkQuery, [email]);
 
     if (checkResult.rows.length > 0) {
@@ -82,7 +102,7 @@ app.post('/api/waitlist', async (req, res) => {
 
     // Insert new waitlister with categories array
     const insertQuery = `
-      INSERT INTO waitlist (name, email, phone, category, reason)
+      INSERT INTO waitlisters (name, email, phone, category, reason)
       VALUES ($1, $2, $3, $4, $5)
       RETURNING *
     `;
@@ -122,7 +142,7 @@ app.post('/api/waitlist', async (req, res) => {
 app.get('/api/waitlist', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT * FROM waitlist ORDER BY created_at DESC'
+      'SELECT * FROM waitlisters ORDER BY created_at DESC'
     );
     
     // Parse categories JSON for each row
@@ -148,7 +168,7 @@ app.get('/api/waitlist', async (req, res) => {
 // GET - Get waitlist count
 app.get('/api/waitlist/count', async (req, res) => {
   try {
-    const result = await pool.query('SELECT COUNT(*) FROM waitlist');
+    const result = await pool.query('SELECT COUNT(*) FROM waitlisters');
     
     res.status(200).json({ 
       success: true, 
@@ -170,7 +190,7 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
       SELECT 
         jsonb_array_elements_text(category) as category,
         COUNT(*) as count
-      FROM waitlist 
+      FROM waitlisters 
       WHERE category IS NOT NULL
       GROUP BY category
       ORDER BY count DESC
@@ -195,7 +215,7 @@ app.delete('/api/waitlist/:email', async (req, res) => {
 
   try {
     const result = await pool.query(
-      'DELETE FROM waitlist WHERE email = $1 RETURNING *',
+      'DELETE FROM waitlisters WHERE email = $1 RETURNING *',
       [email]
     );
 
@@ -298,8 +318,25 @@ app.get('/api/etsy/search', async (req, res) => {
 });
 
 // Health check
-app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'OK', message: 'Server is running' });
+app.get('/health', async (req, res) => {
+  try {
+    // Test database connection and table access
+    await pool.query('SELECT 1 FROM waitlisters LIMIT 1');
+    
+    res.status(200).json({ 
+      status: 'OK', 
+      message: 'Server and database are running',
+      database: 'Connected',
+      table: 'waitlisters',
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ 
+      status: 'Error', 
+      message: 'Database connection failed',
+      error: error.message 
+    });
+  }
 });
 
 // Start server
