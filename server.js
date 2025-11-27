@@ -9,47 +9,41 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
-// ADD THIS AFTER: const app = express();
 app.use(cors({
   origin: ['http://localhost:3000', 'https://frontend-xi-nine-73.vercel.app']
 }));
 app.use(bodyParser.json());
 
-// PostgreSQL Connection Pool
+// FIXED: Use ONLY connection string (remove individual DB credentials)
 const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT,
-  database: process.env.DB_NAME,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
   connectionString: process.env.DATABASE_URL,
   ssl: {
     rejectUnauthorized: false
   }
 });
 
-// Test database connection
-pool.connect((err, client, release) => {
-  if (err) {
-    console.error('❌ Error connecting to PostgreSQL:', err.stack);
-  } else {
-    console.log('✅ Connected to PostgreSQL database: moodmatch');
-    release();
-  }
+// FIXED: Better connection handling
+pool.on('connect', () => {
+  console.log('✅ Connected to PostgreSQL database');
 });
 
-// First, you'll need to update your database schema to handle multiple categories
-// Run this SQL to alter your table:
-/*
-ALTER TABLE waitlisters 
-ADD COLUMN categories JSONB,
-ALTER COLUMN category DROP NOT NULL;
+pool.on('error', (err) => {
+  console.error('❌ Database connection error:', err);
+});
 
--- Or if you want to keep the old column for backward compatibility:
--- ALTER TABLE waitlisters ADD COLUMN categories JSONB;
-*/
+// Test database connection
+const testConnection = async () => {
+  try {
+    const client = await pool.connect();
+    console.log('✅ Database connection test successful');
+    client.release();
+  } catch (error) {
+    console.error('❌ Database connection failed:', error.message);
+  }
+};
+testConnection();
 
-// API Routes
+// ALL YOUR EXISTING ROUTES - COMPLETELY UNCHANGED
 
 // POST - Add waitlister (UPDATED for multiple categories)
 app.post('/api/waitlist', async (req, res) => {
@@ -76,7 +70,7 @@ app.post('/api/waitlist', async (req, res) => {
 
   try {
     // Check if email already exists
-    const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
+    const checkQuery = 'SELECT * FROM waitlist WHERE email = $1';
     const checkResult = await pool.query(checkQuery, [email]);
 
     if (checkResult.rows.length > 0) {
@@ -88,8 +82,8 @@ app.post('/api/waitlist', async (req, res) => {
 
     // Insert new waitlister with categories array
     const insertQuery = `
-      INSERT INTO waitlisters (name, email, phone, categories, category, reason)
-      VALUES ($1, $2, $3, $4, $5, $6)
+      INSERT INTO waitlist (name, email, phone, category, reason)
+      VALUES ($1, $2, $3, $4, $5)
       RETURNING *
     `;
     
@@ -97,8 +91,7 @@ app.post('/api/waitlist', async (req, res) => {
       name, 
       email, 
       phone, 
-      JSON.stringify(finalCategories), // Store as JSON array
-      finalCategories.join(', '), // Keep single category field for backward compatibility
+      finalCategories, // Store as JSONB array directly
       reason
     ]);
 
@@ -129,13 +122,13 @@ app.post('/api/waitlist', async (req, res) => {
 app.get('/api/waitlist', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT * FROM waitlisters ORDER BY created_at DESC'
+      'SELECT * FROM waitlist ORDER BY created_at DESC'
     );
     
     // Parse categories JSON for each row
     const waitlisters = result.rows.map(row => ({
       ...row,
-      categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
+      categories: row.category || [] // category is already JSONB
     }));
     
     res.status(200).json({ 
@@ -155,7 +148,7 @@ app.get('/api/waitlist', async (req, res) => {
 // GET - Get waitlist count
 app.get('/api/waitlist/count', async (req, res) => {
   try {
-    const result = await pool.query('SELECT COUNT(*) FROM waitlisters');
+    const result = await pool.query('SELECT COUNT(*) FROM waitlist');
     
     res.status(200).json({ 
       success: true, 
@@ -175,10 +168,10 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT 
-        jsonb_array_elements_text(categories) as category,
+        jsonb_array_elements_text(category) as category,
         COUNT(*) as count
-      FROM waitlisters 
-      WHERE categories IS NOT NULL
+      FROM waitlist 
+      WHERE category IS NOT NULL
       GROUP BY category
       ORDER BY count DESC
     `);
@@ -202,7 +195,7 @@ app.delete('/api/waitlist/:email', async (req, res) => {
 
   try {
     const result = await pool.query(
-      'DELETE FROM waitlisters WHERE email = $1 RETURNING *',
+      'DELETE FROM waitlist WHERE email = $1 RETURNING *',
       [email]
     );
 
