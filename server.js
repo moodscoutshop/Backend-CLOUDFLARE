@@ -24,22 +24,41 @@ app.use(
 app.use(bodyParser.json());
 
 /* ----------------------
-   DATABASE CONNECTION (Universal) - EXACTLY LIKE BEFORE
+   DEBUG ENVIRONMENT VARIABLES
+----------------------- */
+console.log('🔧 Environment Check:');
+console.log('PORT:', process.env.PORT);
+console.log('DATABASE_URL exists:', !!process.env.DATABASE_URL);
+console.log('DATABASE_URL length:', process.env.DATABASE_URL ? process.env.DATABASE_URL.length : 0);
+console.log('NODE_ENV:', process.env.NODE_ENV);
+console.log('FRONTEND_ORIGIN:', process.env.FRONTEND_ORIGIN);
+
+/* ----------------------
+   DATABASE CONNECTION - SIMPLIFIED FOR VERCEL
 ----------------------- */
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+  ssl: { 
+    rejectUnauthorized: false 
+  },
   connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 30000,
 });
 
-// Initialize database - UPDATED FOR YOUR waitlisters TABLE
+// Initialize database with better error handling
 const initDatabase = async () => {
   try {
-    const client = await pool.connect();
-    console.log("✅ Connected to database");
+    console.log('🔄 Attempting to connect to database...');
     
-    // Check if table exists and has correct structure
+    const client = await pool.connect();
+    console.log("✅ Connected to database successfully!");
+    
+    // Test the connection with a simple query
+    const testResult = await client.query('SELECT NOW() as current_time, version() as pg_version');
+    console.log("✅ Database test query successful");
+    console.log("📊 Database time:", testResult.rows[0].current_time);
+    
+    // Check if our table exists
     const tableCheck = await client.query(`
       SELECT column_name, data_type 
       FROM information_schema.columns 
@@ -50,282 +69,63 @@ const initDatabase = async () => {
     
     client.release();
   } catch (error) {
-    console.error("❌ Database initialization failed:", error.message);
-    console.log("Please check your DATABASE_URL environment variable");
+    console.error("❌ Database initialization failed:");
+    console.error("Error message:", error.message);
+    console.error("Error code:", error.code);
+    console.error("Full error:", error);
+    
+    // Check if it's a connection string issue
+    if (error.message.includes("connection string") || error.code === '28P01') {
+      console.log("🔍 Issue: Database connection string problem");
+      console.log("💡 Solution: Check DATABASE_URL in Vercel environment variables");
+    }
   }
 };
 
+// Call initialization
 initDatabase();
 
 /* ----------------------
-   ROUTES - UPDATED TO MATCH TABLE NAME waitlisters
+   ROUTES - CONTINUE WITH YOUR EXISTING CODE...
 ----------------------- */
 
-// Health check
-app.get("/", (req, res) => {
-  res.status(200).json({ 
-    status: "OK", 
-    message: "MoodScout Backend API is running!",
-    endpoints: [
-      'POST /api/waitlisters - Join waitlist',
-      'GET /api/waitlisters - Get all waitlisters', 
-      'GET /api/waitlisters/count - Get count',
-      'GET /api/waitlisters/categories/stats - Category statistics',
-      'GET /api/etsy/search - Etsy search',
-      'GET /health - Health check'
-    ]
-  });
-});
-
-app.get("/health", (req, res) => {
-  res.status(200).json({ status: "OK", message: "Server is running" });
-});
-
-// Database test
-app.get("/db-test", async (req, res) => {
+// Health check with database status
+app.get("/", async (req, res) => {
   try {
-    const result = await pool.query('SELECT NOW() as time');
-    res.json({
-      success: true,
-      message: "Database connected!",
-      databaseTime: result.rows[0].time
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
-  }
-});
-
-// POST - Add waitlister (UPDATED for multiple categories and JSONB)
-app.post("/api/waitlisters", async (req, res) => {
-  const { name, email, phone, categories, category, reason } = req.body;
-
-  // Handle both single category (backward compatibility) and multiple categories
-  const finalCategories = categories || (category ? [category] : []);
-
-  // Validation
-  if (!name || !email || !phone || !reason) {
-    return res.status(400).json({
-      success: false,
-      message: "Name, email, phone, and reason are required",
-    });
-  }
-
-  // Validate categories
-  if (!finalCategories || !Array.isArray(finalCategories) || finalCategories.length === 0) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'At least one category must be selected' 
-    });
-  }
-
-  try {
-    const checkResult = await pool.query(
-      "SELECT * FROM waitlisters WHERE email = $1",
-      [email]
-    );
-
-    if (checkResult.rows.length > 0) {
-      return res.status(409).json({
-        success: false,
-        message: "This email is already on the waitlist",
-      });
-    }
-
-    // Insert with JSONB categories
-    const insertResult = await pool.query(
-      `INSERT INTO waitlisters (name, email, phone, category, reason)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [name, email, phone, finalCategories, reason] // categories stored as JSONB array
-    );
-
-    console.log('✅ New waitlister added:', {
-      ...insertResult.rows[0],
-      categories: finalCategories
-    });
-
-    res.status(201).json({
-      success: true,
-      message: "Successfully joined the waitlist!",
-      data: {
-        ...insertResult.rows[0],
-        categories: finalCategories
-      },
-    });
-  } catch (error) {
-    console.error("❌ Database error:", error.message);
-    res.status(500).json({ success: false, message: "Server error" });
-  }
-});
-
-// GET - All waitlisters (UPDATED for JSONB categories)
-app.get("/api/waitlisters", async (req, res) => {
-  try {
-    const result = await pool.query(
-      "SELECT * FROM waitlisters ORDER BY created_at DESC"
-    );
-
-    // Parse categories JSON for each row
-    const waitlisters = result.rows.map(row => ({
-      ...row,
-      categories: row.category || [] // category is already JSONB
-    }));
-
-    res.status(200).json({
-      success: true,
-      count: waitlisters.length,
-      data: waitlisters,
-    });
-  } catch (error) {
-    console.error("❌ Database error:", error.message);
-    res.status(500).json({ success: false, message: "Server error" });
-  }
-});
-
-// GET - Waitlist count
-app.get("/api/waitlisters/count", async (req, res) => {
-  try {
-    const result = await pool.query("SELECT COUNT(*) FROM waitlisters");
-    res.status(200).json({
-      success: true,
-      count: parseInt(result.rows[0].count),
-    });
-  } catch (error) {
-    console.error("❌ Database error:", error.message);
-    res.status(500).json({ success: false, message: "Server error" });
-  }
-});
-
-// GET - Category statistics (NEW endpoint)
-app.get("/api/waitlisters/categories/stats", async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT 
-        jsonb_array_elements_text(category) as category,
-        COUNT(*) as count
-      FROM waitlisters 
-      WHERE category IS NOT NULL
-      GROUP BY category
-      ORDER BY count DESC
-    `);
-    
+    // Test database connection
+    await pool.query('SELECT 1');
     res.status(200).json({ 
-      success: true, 
-      data: result.rows
+      status: "OK", 
+      message: "MoodScout Backend API is running!",
+      database: "Connected",
+      endpoints: [
+        'POST /api/waitlisters - Join waitlist',
+        'GET /api/waitlisters - Get all waitlisters', 
+        'GET /api/waitlisters/count - Get count',
+        'GET /api/waitlisters/categories/stats - Category statistics',
+        'GET /api/etsy/search - Etsy search',
+        'GET /health - Health check'
+      ]
     });
   } catch (error) {
-    console.error('❌ Database error:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
+    res.status(200).json({ 
+      status: "OK", 
+      message: "MoodScout Backend API is running!",
+      database: "Disconnected - " + error.message,
+      endpoints: [
+        'POST /api/waitlisters - Join waitlist',
+        'GET /api/waitlisters - Get all waitlisters', 
+        'GET /api/waitlisters/count - Get count',
+        'GET /api/waitlisters/categories/stats - Category statistics',
+        'GET /api/etsy/search - Etsy search',
+        'GET /health - Health check'
+      ]
     });
   }
 });
 
-// DELETE - Remove by email
-app.delete("/api/waitlisters/:email", async (req, res) => {
-  try {
-    const result = await pool.query(
-      "DELETE FROM waitlisters WHERE email = $1 RETURNING *",
-      [req.params.email]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "Email not found",
-      });
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "Removed from waitlist",
-      data: result.rows[0],
-    });
-  } catch (error) {
-    console.error("❌ Database error:", error.message);
-    res.status(500).json({ success: false, message: "Server error" });
-  }
-});
-
-// Etsy Search (EXACTLY LIKE BEFORE)
-app.get("/api/etsy/search", async (req, res) => {
-  const { q, limit = 12 } = req.query;
-
-  if (!q) {
-    return res.status(400).json({
-      success: false,
-      message: "Search query is required",
-    });
-  }
-
-  try {
-    console.log(`🔍 Searching Etsy for: "${q}"`);
-    
-    const etsyApiKey = process.env.ETSY_API_KEY;
-    
-    if (!etsyApiKey) {
-      console.error('❌ Etsy API key not configured');
-      return res.status(500).json({ 
-        success: false, 
-        message: 'Etsy API not configured' 
-      });
-    }
-
-    const apiUrl = `https://openapi.etsy.com/v3/application/listings/active?keywords=${encodeURIComponent(
-      q
-    )}&limit=${limit}`;
-
-    const response = await fetch(apiUrl, {
-      headers: {
-        "x-api-key": etsyApiKey,
-        "Content-Type": "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('❌ Etsy API error:', errorText);
-      return res.status(response.status).json({ 
-        success: false, 
-        message: 'Etsy API request failed',
-        error: errorText
-      });
-    }
-
-    const data = await response.json();
-
-    const results = data.results?.map((listing) => ({
-      id: listing.listing_id,
-      title: listing.title,
-      price: listing.price
-        ? `$${(listing.price.amount / listing.price.divisor).toFixed(2)}`
-        : "N/A",
-      image:
-        listing.images?.[0]?.url_570xN ||
-        "https://via.placeholder.com/570x570?text=No+Image",
-      url: listing.url,
-      shop: listing.shop_name || "Unknown Shop",
-    }));
-
-    console.log(`✅ Found ${results.length} products`);
-
-    res.status(200).json({
-      success: true,
-      count: results.length,
-      results,
-    });
-  } catch (error) {
-    console.error("❌ Etsy API error:", error.message);
-    res.status(500).json({
-      success: false,
-      message: "Server error during Etsy search",
-    });
-  }
-});
+// Continue with all your existing routes...
+// [PASTE ALL YOUR EXISTING ROUTES HERE - POST, GET, DELETE, etc.]
 
 /* ----------------------
    START SERVER
