@@ -10,7 +10,7 @@ const PORT = process.env.PORT || 5000;
 /* ----------------------
    CORS CONFIG
 ----------------------- */
-const allowedOrigin = process.env.FRONTEND_ORIGIN || "https://frontend-xi-nine-73.vercel.app";
+const allowedOrigin = "https://frontend-xi-nine-73.vercel.app";
 
 app.use(
   cors({
@@ -22,13 +22,12 @@ app.use(
 app.use(bodyParser.json());
 
 /* ----------------------
-   DATABASE CONNECTION
+   DATABASE CONNECTION - HARDCODED FOR TESTING
 ----------------------- */
-const DATABASE_URL = process.env.DATABASE_URL;
+console.log('🔧 Using HARDCODED database connection string for testing');
 
-if (!DATABASE_URL) {
-  console.error('❌ DATABASE_URL not set in environment variables');
-}
+// HARDCODED CONNECTION STRING FOR TESTING
+const DATABASE_URL = 'postgresql://neondb_owner:npg_5bw7QfcSqVPn@ep-mute-poetry-a861dz1v-pooler.eastus2.azure.neon.tech/neondb?sslmode=require';
 
 const pool = new Pool({
   connectionString: DATABASE_URL,
@@ -90,13 +89,15 @@ app.get("/", (req, res) => {
   res.json({ 
     status: "OK", 
     message: "MoodScout Backend API is running!",
+    database: "Using HARDCODED connection for testing",
     timestamp: new Date().toISOString(),
     endpoints: [
       'POST /api/waitlist - Join waitlist (legacy)',
       'POST /api/waitlisters - Join waitlist (new)',
       'GET /api/waitlist - Get all waitlisters (legacy)',
       'GET /api/waitlisters - Get all waitlisters (new)',
-      'GET /api/waitlisters/count - Get count',
+      'GET /api/waitlist/count - Get count (legacy)',
+      'GET /api/waitlisters/count - Get count (new)',
       'GET /api/waitlisters/categories/stats - Category statistics',
       'GET /api/etsy/search - Etsy search',
       'GET /health - Health check',
@@ -149,8 +150,7 @@ app.get("/db-test", async (req, res) => {
     res.status(500).json({
       success: false,
       error: error.message,
-      code: error.code,
-      hint: 'Check DATABASE_URL in Vercel environment variables'
+      code: error.code
     });
   } finally {
     if (client) client.release();
@@ -165,7 +165,7 @@ app.get("/db-test", async (req, res) => {
 const addWaitlister = async (req, res) => {
   const { name, email, phone, categories, category, reason } = req.body;
 
-  console.log('📝 Waitlist request received:', { email, name });
+  console.log('📝 Waitlist request received:', { email, name, categories, category });
 
   // Handle both single and multiple categories
   const finalCategories = categories || (category ? [category] : []);
@@ -454,6 +454,7 @@ app.get("/api/etsy/search", async (req, res) => {
 app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
   console.log(`🌍 Allowed origin: ${allowedOrigin}`);
+  console.log(`🔧 Using HARDCODED database connection for testing`);
   console.log(`📝 Waitlist endpoints: /api/waitlist AND /api/waitlisters (both work)`);
 });
 
