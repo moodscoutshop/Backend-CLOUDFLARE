@@ -58,7 +58,7 @@ const initDatabase = async () => {
 initDatabase();
 
 /* ----------------------
-   ROUTES - UPDATED FOR YOUR CURRENT FEATURES
+   ROUTES - UPDATED TO MATCH TABLE NAME waitlisters
 ----------------------- */
 
 // Health check
@@ -67,10 +67,10 @@ app.get("/", (req, res) => {
     status: "OK", 
     message: "MoodScout Backend API is running!",
     endpoints: [
-      'POST /api/waitlist - Join waitlist',
-      'GET /api/waitlist - Get all waitlisters', 
-      'GET /api/waitlist/count - Get count',
-      'GET /api/waitlist/categories/stats - Category statistics',
+      'POST /api/waitlisters - Join waitlist',
+      'GET /api/waitlisters - Get all waitlisters', 
+      'GET /api/waitlisters/count - Get count',
+      'GET /api/waitlisters/categories/stats - Category statistics',
       'GET /api/etsy/search - Etsy search',
       'GET /health - Health check'
     ]
@@ -99,7 +99,7 @@ app.get("/db-test", async (req, res) => {
 });
 
 // POST - Add waitlister (UPDATED for multiple categories and JSONB)
-app.post("/api/waitlist", async (req, res) => {
+app.post("/api/waitlisters", async (req, res) => {
   const { name, email, phone, categories, category, reason } = req.body;
 
   // Handle both single category (backward compatibility) and multiple categories
@@ -162,7 +162,7 @@ app.post("/api/waitlist", async (req, res) => {
 });
 
 // GET - All waitlisters (UPDATED for JSONB categories)
-app.get("/api/waitlist", async (req, res) => {
+app.get("/api/waitlisters", async (req, res) => {
   try {
     const result = await pool.query(
       "SELECT * FROM waitlisters ORDER BY created_at DESC"
@@ -186,7 +186,7 @@ app.get("/api/waitlist", async (req, res) => {
 });
 
 // GET - Waitlist count
-app.get("/api/waitlist/count", async (req, res) => {
+app.get("/api/waitlisters/count", async (req, res) => {
   try {
     const result = await pool.query("SELECT COUNT(*) FROM waitlisters");
     res.status(200).json({
@@ -200,7 +200,7 @@ app.get("/api/waitlist/count", async (req, res) => {
 });
 
 // GET - Category statistics (NEW endpoint)
-app.get("/api/waitlist/categories/stats", async (req, res) => {
+app.get("/api/waitlisters/categories/stats", async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT 
@@ -226,7 +226,7 @@ app.get("/api/waitlist/categories/stats", async (req, res) => {
 });
 
 // DELETE - Remove by email
-app.delete("/api/waitlist/:email", async (req, res) => {
+app.delete("/api/waitlisters/:email", async (req, res) => {
   try {
     const result = await pool.query(
       "DELETE FROM waitlisters WHERE email = $1 RETURNING *",
