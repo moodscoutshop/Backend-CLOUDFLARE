@@ -100,7 +100,7 @@ app.post('/api/waitlist', async (req, res) => {
       name, 
       email, 
       phone, 
-      JSON.stringify(finalCategories),
+      finalCategories,
       finalCategories.join(', '),
       reason
     ]);
