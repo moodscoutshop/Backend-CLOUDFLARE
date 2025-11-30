@@ -1,7 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
-const { Pool } = require('pg');
+const { Client } = require('pg');
 const fetch = require('node-fetch');
 require('dotenv').config();
 
@@ -12,26 +12,27 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(bodyParser.json());
 
-// PostgreSQL Connection Pool - OPTIMIZED FOR SERVERLESS
-const pool = new Pool({
-  connectionString: process.env.DB_CONNECTION_STRING,
-  ssl: {
-    rejectUnauthorized: false
-  },
-  max: 1, // Serverless functions should use minimal connections
-  idleTimeoutMillis: 0,
-  connectionTimeoutMillis: 10000,
-});
+// Create a new database client for each request (better for serverless)
+const getClient = async () => {
+  const client = new Client({
+    connectionString: process.env.DB_CONNECTION_STRING,
+    ssl: {
+      rejectUnauthorized: false
+    },
+  });
+  await client.connect();
+  return client;
+};
 
-// Test database connection on first request (lazy connection)
-let isConnected = false;
+// Test database connection
+let connectionTested = false;
 const testConnection = async () => {
-  if (isConnected) return;
+  if (connectionTested) return;
   try {
-    const client = await pool.connect();
+    const client = await getClient();
     console.log('✅ Connected to PostgreSQL database: neondb');
-    isConnected = true;
-    client.release();
+    connectionTested = true;
+    await client.end();
   } catch (err) {
     console.error('❌ Error connecting to PostgreSQL:', err.message);
   }
@@ -39,7 +40,7 @@ const testConnection = async () => {
 
 // API Routes
 
-// POST - Add waitlister
+// POST - Add waitlister (FIXED FOR SERVERLESS)
 app.post('/api/waitlist', async (req, res) => {
   await testConnection();
   
@@ -64,20 +65,22 @@ app.post('/api/waitlist', async (req, res) => {
     });
   }
 
+  let client;
+  
   try {
-    // Log database connection info
-    console.log('📊 Database info:', {
-      database: process.env.DB_CONNECTION_STRING?.split('/').pop()?.split('?')[0],
-      email: email
-    });
+    // Create new client connection
+    client = await getClient();
+    
+    console.log('📊 Processing waitlist submission for:', email);
 
     // Check if email already exists
     const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
-    const checkResult = await pool.query(checkQuery, [email]);
+    const checkResult = await client.query(checkQuery, [email]);
 
-    console.log('🔍 Email check result:', checkResult.rowCount, 'rows found');
+    console.log('🔍 Duplicate check - found:', checkResult.rowCount, 'existing records');
 
     if (checkResult.rows.length > 0) {
+      await client.end();
       return res.status(409).json({ 
         success: false, 
         message: 'This email is already on the waitlist' 
@@ -86,14 +89,14 @@ app.post('/api/waitlist', async (req, res) => {
 
     // Insert new waitlister with categories array
     const insertQuery = `
-      INSERT INTO waitlisters (name, email, phone, categories, category, reason)
-      VALUES ($1, $2, $3, $4, $5, $6)
+      INSERT INTO waitlisters (name, email, phone, categories, category, reason, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, NOW())
       RETURNING *
     `;
     
-    console.log('💾 Attempting to insert:', { name, email, categories: finalCategories });
+    console.log('💾 Inserting new waitlister:', { name, email, categories: finalCategories });
     
-    const result = await pool.query(insertQuery, [
+    const result = await client.query(insertQuery, [
       name, 
       email, 
       phone, 
@@ -102,28 +105,44 @@ app.post('/api/waitlist', async (req, res) => {
       reason
     ]);
 
-    console.log('✅ Insert successful! Row inserted:', result.rows[0]);
+    console.log('✅ Successfully inserted! ID:', result.rows[0].id);
     
-    // Verify the insert by querying back
+    // Verify the insert immediately
     const verifyQuery = 'SELECT COUNT(*) as total FROM waitlisters';
-    const verifyResult = await pool.query(verifyQuery);
-    console.log('📈 Total rows in waitlisters table:', verifyResult.rows[0].total);
+    const verifyResult = await client.query(verifyQuery);
+    console.log('📈 Total waitlisters in database:', verifyResult.rows[0].total);
+    
+    // Close connection
+    await client.end();
 
     res.status(201).json({ 
       success: true, 
       message: 'Successfully joined the waitlist!',
       data: {
-        ...result.rows[0],
-        categories: finalCategories
+        id: result.rows[0].id,
+        name: result.rows[0].name,
+        email: result.rows[0].email,
+        phone: result.rows[0].phone,
+        categories: finalCategories,
+        reason: result.rows[0].reason,
+        created_at: result.rows[0].created_at
       }
     });
 
   } catch (error) {
+    if (client) {
+      try {
+        await client.end();
+      } catch (endError) {
+        console.error('Error closing client:', endError.message);
+      }
+    }
     console.error('❌ Database error:', error.message);
-    console.error('Full error:', error);
+    console.error('Full error stack:', error.stack);
     res.status(500).json({ 
       success: false, 
-      message: 'Server error. Please try again.' 
+      message: 'Server error. Please try again.',
+      error: error.message
     });
   }
 });
@@ -132,8 +151,12 @@ app.post('/api/waitlist', async (req, res) => {
 app.get('/api/waitlist', async (req, res) => {
   await testConnection();
   
+  let client;
+  
   try {
-    const result = await pool.query(
+    client = await getClient();
+    
+    const result = await client.query(
       'SELECT * FROM waitlisters ORDER BY created_at DESC'
     );
     
@@ -142,12 +165,15 @@ app.get('/api/waitlist', async (req, res) => {
       categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
     }));
     
+    await client.end();
+    
     res.status(200).json({ 
       success: true, 
       count: waitlisters.length,
       data: waitlisters 
     });
   } catch (error) {
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
@@ -160,14 +186,21 @@ app.get('/api/waitlist', async (req, res) => {
 app.get('/api/waitlist/count', async (req, res) => {
   await testConnection();
   
+  let client;
+  
   try {
-    const result = await pool.query('SELECT COUNT(*) FROM waitlisters');
+    client = await getClient();
+    
+    const result = await client.query('SELECT COUNT(*) FROM waitlisters');
+    
+    await client.end();
     
     res.status(200).json({ 
       success: true, 
       count: parseInt(result.rows[0].count)
     });
   } catch (error) {
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
@@ -180,8 +213,12 @@ app.get('/api/waitlist/count', async (req, res) => {
 app.get('/api/waitlist/categories/stats', async (req, res) => {
   await testConnection();
   
+  let client;
+  
   try {
-    const result = await pool.query(`
+    client = await getClient();
+    
+    const result = await client.query(`
       SELECT 
         jsonb_array_elements_text(categories) as category,
         COUNT(*) as count
@@ -191,11 +228,14 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
       ORDER BY count DESC
     `);
     
+    await client.end();
+    
     res.status(200).json({ 
       success: true, 
       data: result.rows
     });
   } catch (error) {
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
@@ -209,12 +249,17 @@ app.delete('/api/waitlist/:email', async (req, res) => {
   await testConnection();
   
   const { email } = req.params;
+  let client;
 
   try {
-    const result = await pool.query(
+    client = await getClient();
+    
+    const result = await client.query(
       'DELETE FROM waitlisters WHERE email = $1 RETURNING *',
       [email]
     );
+
+    await client.end();
 
     if (result.rows.length === 0) {
       return res.status(404).json({ 
@@ -229,6 +274,7 @@ app.delete('/api/waitlist/:email', async (req, res) => {
       data: result.rows[0]
     });
   } catch (error) {
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
@@ -312,6 +358,93 @@ app.get('/api/etsy/search', async (req, res) => {
   }
 });
 
+// Admin endpoint - View all waitlisters with database info
+app.get('/api/admin/waitlisters', async (req, res) => {
+  await testConnection();
+  
+  let client;
+  
+  try {
+    client = await getClient();
+    
+    // Get total count
+    const countResult = await client.query('SELECT COUNT(*) as total FROM waitlisters');
+    
+    // Get all data with database info
+    const dataResult = await client.query(`
+      SELECT 
+        id, name, email, phone, categories, category, reason, 
+        created_at,
+        current_database() as database_name
+      FROM waitlisters 
+      ORDER BY created_at DESC
+    `);
+    
+    const waitlisters = dataResult.rows.map(row => ({
+      ...row,
+      categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
+    }));
+    
+    await client.end();
+    
+    res.status(200).json({ 
+      success: true,
+      database: dataResult.rows[0]?.database_name || 'neondb',
+      total_count: parseInt(countResult.rows[0].total),
+      data: waitlisters
+    });
+  } catch (error) {
+    if (client) await client.end();
+    console.error('❌ Database error:', error.message);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// Debug endpoint - Show connection info
+app.get('/api/debug/connection', async (req, res) => {
+  let client;
+  
+  try {
+    client = await getClient();
+    
+    const result = await client.query(`
+      SELECT 
+        current_database() as database_name,
+        current_user as user_name,
+        inet_server_addr() as server_ip,
+        version() as postgres_version,
+        (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
+    `);
+    
+    await client.end();
+    
+    const connectionString = process.env.DB_CONNECTION_STRING;
+    const maskedConnection = connectionString 
+      ? connectionString.replace(/:[^:@]+@/, ':****@') 
+      : 'Not set';
+    
+    res.status(200).json({
+      success: true,
+      connection_string: maskedConnection,
+      database_info: result.rows[0],
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    if (client) await client.end();
+    res.status(500).json({
+      success: false,
+      error: error.message,
+      connection_string: process.env.DB_CONNECTION_STRING 
+        ? process.env.DB_CONNECTION_STRING.replace(/:[^:@]+@/, ':****@')
+        : 'Not set'
+    });
+  }
+});
+
 // Health check
 app.get('/health', (req, res) => {
   res.status(200).json({ 
@@ -328,43 +461,14 @@ app.get('/', (req, res) => {
     version: '1.0.0',
     endpoints: {
       health: '/health',
-      waitlist: '/api/waitlist'
+      waitlist: '/api/waitlist',
+      waitlistCount: '/api/waitlist/count',
+      adminView: '/api/admin/waitlisters',
+      debug: '/api/debug/connection'
     }
   });
 });
 
-// Debug endpoint - Show connection info
-app.get('/api/debug/connection', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT 
-        current_database() as database_name,
-        current_user as user_name,
-        inet_server_addr() as server_ip,
-        version() as postgres_version,
-        (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
-    `);
-    
-    const connectionString = process.env.DB_CONNECTION_STRING;
-    const maskedConnection = connectionString 
-      ? connectionString.replace(/:[^:@]+@/, ':****@') 
-      : 'Not set';
-    
-    res.status(200).json({
-      success: true,
-      connection_string: maskedConnection,
-      database_info: result.rows[0]
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-      connection_string: process.env.DB_CONNECTION_STRING 
-        ? process.env.DB_CONNECTION_STRING.replace(/:[^:@]+@/, ':****@')
-        : 'Not set'
-    });
-  }
-});
 // Export for Vercel serverless
 module.exports = app;
 
