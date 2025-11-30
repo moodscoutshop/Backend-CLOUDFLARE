@@ -12,13 +12,12 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(bodyParser.json());
 
-// PostgreSQL Connection Pool
+// PostgreSQL Connection Pool - UPDATED FOR NEON
 const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT,
-  database: process.env.DB_NAME,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
+  connectionString: process.env.DB_CONNECTION_STRING,
+  ssl: {
+    rejectUnauthorized: false
+  }
 });
 
 // Test database connection
@@ -26,21 +25,10 @@ pool.connect((err, client, release) => {
   if (err) {
     console.error('❌ Error connecting to PostgreSQL:', err.stack);
   } else {
-    console.log('✅ Connected to PostgreSQL database: moodmatch');
+    console.log('✅ Connected to PostgreSQL database: neondb');
     release();
   }
 });
-
-// First, you'll need to update your database schema to handle multiple categories
-// Run this SQL to alter your table:
-/*
-ALTER TABLE waitlisters 
-ADD COLUMN categories JSONB,
-ALTER COLUMN category DROP NOT NULL;
-
--- Or if you want to keep the old column for backward compatibility:
--- ALTER TABLE waitlisters ADD COLUMN categories JSONB;
-*/
 
 // API Routes
 
@@ -309,7 +297,7 @@ app.listen(PORT, () => {
 
 // Graceful shutdown
 process.on('SIGINT', async () => {
-  console.log('\n⏹️  Shutting down server...');
+  console.log('\nℹ️  Shutting down server...');
   await pool.end();
   process.exit(0);
 });
