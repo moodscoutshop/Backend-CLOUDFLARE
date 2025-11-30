@@ -333,6 +333,38 @@ app.get('/', (req, res) => {
   });
 });
 
+// Debug endpoint - Show connection info
+app.get('/api/debug/connection', async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT 
+        current_database() as database_name,
+        current_user as user_name,
+        inet_server_addr() as server_ip,
+        version() as postgres_version,
+        (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
+    `);
+    
+    const connectionString = process.env.DB_CONNECTION_STRING;
+    const maskedConnection = connectionString 
+      ? connectionString.replace(/:[^:@]+@/, ':****@') 
+      : 'Not set';
+    
+    res.status(200).json({
+      success: true,
+      connection_string: maskedConnection,
+      database_info: result.rows[0]
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+      connection_string: process.env.DB_CONNECTION_STRING 
+        ? process.env.DB_CONNECTION_STRING.replace(/:[^:@]+@/, ':****@')
+        : 'Not set'
+    });
+  }
+});
 // Export for Vercel serverless
 module.exports = app;
 
