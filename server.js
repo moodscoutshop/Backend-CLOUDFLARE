@@ -65,9 +65,17 @@ app.post('/api/waitlist', async (req, res) => {
   }
 
   try {
+    // Log database connection info
+    console.log('📊 Database info:', {
+      database: process.env.DB_CONNECTION_STRING?.split('/').pop()?.split('?')[0],
+      email: email
+    });
+
     // Check if email already exists
     const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
     const checkResult = await pool.query(checkQuery, [email]);
+
+    console.log('🔍 Email check result:', checkResult.rowCount, 'rows found');
 
     if (checkResult.rows.length > 0) {
       return res.status(409).json({ 
@@ -83,6 +91,8 @@ app.post('/api/waitlist', async (req, res) => {
       RETURNING *
     `;
     
+    console.log('💾 Attempting to insert:', { name, email, categories: finalCategories });
+    
     const result = await pool.query(insertQuery, [
       name, 
       email, 
@@ -92,7 +102,12 @@ app.post('/api/waitlist', async (req, res) => {
       reason
     ]);
 
-    console.log('✅ New waitlister added:', result.rows[0].email);
+    console.log('✅ Insert successful! Row inserted:', result.rows[0]);
+    
+    // Verify the insert by querying back
+    const verifyQuery = 'SELECT COUNT(*) as total FROM waitlisters';
+    const verifyResult = await pool.query(verifyQuery);
+    console.log('📈 Total rows in waitlisters table:', verifyResult.rows[0].total);
 
     res.status(201).json({ 
       success: true, 
@@ -105,6 +120,7 @@ app.post('/api/waitlist', async (req, res) => {
 
   } catch (error) {
     console.error('❌ Database error:', error.message);
+    console.error('Full error:', error);
     res.status(500).json({ 
       success: false, 
       message: 'Server error. Please try again.' 
