@@ -87,10 +87,10 @@ app.post('/api/waitlist', async (req, res) => {
       });
     }
 
-    // Insert new waitlister with categories array
+    // Insert new waitlister - store categories as JSON in the category column
     const insertQuery = `
-      INSERT INTO waitlisters (name, email, phone, categories, category, reason, created_at)
-      VALUES ($1, $2, $3, $4, $5, $6, NOW())
+      INSERT INTO waitlisters (name, email, phone, category, reason, created_at)
+      VALUES ($1, $2, $3, $4, $5, NOW())
       RETURNING *
     `;
     
@@ -100,8 +100,7 @@ app.post('/api/waitlist', async (req, res) => {
       name, 
       email, 
       phone, 
-      finalCategories,
-      finalCategories.join(', '),
+      JSON.stringify(finalCategories), // Store as JSON array in category column
       reason
     ]);
 
@@ -162,7 +161,7 @@ app.get('/api/waitlist', async (req, res) => {
     
     const waitlisters = result.rows.map(row => ({
       ...row,
-      categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
+      categories: row.category ? JSON.parse(row.category) : []
     }));
     
     await client.end();
@@ -220,10 +219,10 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
     
     const result = await client.query(`
       SELECT 
-        jsonb_array_elements_text(categories) as category,
+        jsonb_array_elements_text(category) as category,
         COUNT(*) as count
       FROM waitlisters 
-      WHERE categories IS NOT NULL
+      WHERE category IS NOT NULL
       GROUP BY category
       ORDER BY count DESC
     `);
@@ -373,7 +372,7 @@ app.get('/api/admin/waitlisters', async (req, res) => {
     // Get all data with database info
     const dataResult = await client.query(`
       SELECT 
-        id, name, email, phone, categories, category, reason, 
+        id, name, email, phone, category, reason, 
         created_at,
         current_database() as database_name
       FROM waitlisters 
@@ -382,7 +381,7 @@ app.get('/api/admin/waitlisters', async (req, res) => {
     
     const waitlisters = dataResult.rows.map(row => ({
       ...row,
-      categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
+      categories: row.category ? JSON.parse(row.category) : []
     }));
     
     await client.end();
