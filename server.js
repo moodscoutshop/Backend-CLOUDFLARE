@@ -12,28 +12,37 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(bodyParser.json());
 
-// PostgreSQL Connection Pool - UPDATED FOR NEON
+// PostgreSQL Connection Pool - OPTIMIZED FOR SERVERLESS
 const pool = new Pool({
   connectionString: process.env.DB_CONNECTION_STRING,
   ssl: {
     rejectUnauthorized: false
-  }
+  },
+  max: 1, // Serverless functions should use minimal connections
+  idleTimeoutMillis: 0,
+  connectionTimeoutMillis: 10000,
 });
 
-// Test database connection
-pool.connect((err, client, release) => {
-  if (err) {
-    console.error('❌ Error connecting to PostgreSQL:', err.stack);
-  } else {
+// Test database connection on first request (lazy connection)
+let isConnected = false;
+const testConnection = async () => {
+  if (isConnected) return;
+  try {
+    const client = await pool.connect();
     console.log('✅ Connected to PostgreSQL database: neondb');
-    release();
+    isConnected = true;
+    client.release();
+  } catch (err) {
+    console.error('❌ Error connecting to PostgreSQL:', err.message);
   }
-});
+};
 
 // API Routes
 
-// POST - Add waitlister (UPDATED for multiple categories)
+// POST - Add waitlister
 app.post('/api/waitlist', async (req, res) => {
+  await testConnection();
+  
   const { name, email, phone, categories, category, reason } = req.body;
 
   // Handle both single category (backward compatibility) and multiple categories
@@ -78,15 +87,12 @@ app.post('/api/waitlist', async (req, res) => {
       name, 
       email, 
       phone, 
-      JSON.stringify(finalCategories), // Store as JSON array
-      finalCategories.join(', '), // Keep single category field for backward compatibility
+      JSON.stringify(finalCategories),
+      finalCategories.join(', '),
       reason
     ]);
 
-    console.log('✅ New waitlister added:', {
-      ...result.rows[0],
-      categories: finalCategories
-    });
+    console.log('✅ New waitlister added:', result.rows[0].email);
 
     res.status(201).json({ 
       success: true, 
@@ -98,7 +104,7 @@ app.post('/api/waitlist', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('❌ Database error:', error);
+    console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error. Please try again.' 
@@ -106,14 +112,15 @@ app.post('/api/waitlist', async (req, res) => {
   }
 });
 
-// GET - Retrieve all waitlisters (for admin) - UPDATED
+// GET - Retrieve all waitlisters (for admin)
 app.get('/api/waitlist', async (req, res) => {
+  await testConnection();
+  
   try {
     const result = await pool.query(
       'SELECT * FROM waitlisters ORDER BY created_at DESC'
     );
     
-    // Parse categories JSON for each row
     const waitlisters = result.rows.map(row => ({
       ...row,
       categories: row.categories ? JSON.parse(row.categories) : (row.category ? [row.category] : [])
@@ -125,7 +132,7 @@ app.get('/api/waitlist', async (req, res) => {
       data: waitlisters 
     });
   } catch (error) {
-    console.error('❌ Database error:', error);
+    console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error' 
@@ -135,6 +142,8 @@ app.get('/api/waitlist', async (req, res) => {
 
 // GET - Get waitlist count
 app.get('/api/waitlist/count', async (req, res) => {
+  await testConnection();
+  
   try {
     const result = await pool.query('SELECT COUNT(*) FROM waitlisters');
     
@@ -143,7 +152,7 @@ app.get('/api/waitlist/count', async (req, res) => {
       count: parseInt(result.rows[0].count)
     });
   } catch (error) {
-    console.error('❌ Database error:', error);
+    console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error' 
@@ -151,8 +160,10 @@ app.get('/api/waitlist/count', async (req, res) => {
   }
 });
 
-// GET - Get category statistics (NEW endpoint)
+// GET - Get category statistics
 app.get('/api/waitlist/categories/stats', async (req, res) => {
+  await testConnection();
+  
   try {
     const result = await pool.query(`
       SELECT 
@@ -169,7 +180,7 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
       data: result.rows
     });
   } catch (error) {
-    console.error('❌ Database error:', error);
+    console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error' 
@@ -179,6 +190,8 @@ app.get('/api/waitlist/categories/stats', async (req, res) => {
 
 // DELETE - Remove from waitlist
 app.delete('/api/waitlist/:email', async (req, res) => {
+  await testConnection();
+  
   const { email } = req.params;
 
   try {
@@ -200,7 +213,7 @@ app.delete('/api/waitlist/:email', async (req, res) => {
       data: result.rows[0]
     });
   } catch (error) {
-    console.error('❌ Database error:', error);
+    console.error('❌ Database error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error' 
@@ -232,7 +245,6 @@ app.get('/api/etsy/search', async (req, res) => {
       });
     }
 
-    // Etsy API v3 endpoint
     const apiUrl = `https://openapi.etsy.com/v3/application/listings/active?keywords=${encodeURIComponent(q)}&limit=${limit}`;
     
     const response = await fetch(apiUrl, {
@@ -255,7 +267,6 @@ app.get('/api/etsy/search', async (req, res) => {
 
     const data = await response.json();
     
-    // Format the results
     const results = data.results.map(listing => ({
       id: listing.listing_id,
       title: listing.title,
@@ -276,7 +287,7 @@ app.get('/api/etsy/search', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('❌ Etsy search error:', error);
+    console.error('❌ Etsy search error:', error.message);
     res.status(500).json({ 
       success: false, 
       message: 'Server error during Etsy search',
@@ -287,17 +298,31 @@ app.get('/api/etsy/search', async (req, res) => {
 
 // Health check
 app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'OK', message: 'Server is running' });
+  res.status(200).json({ 
+    status: 'OK', 
+    message: 'Server is running',
+    timestamp: new Date().toISOString()
+  });
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on http://localhost:${PORT}`);
+// Root route
+app.get('/', (req, res) => {
+  res.status(200).json({ 
+    message: 'MoodScout API',
+    version: '1.0.0',
+    endpoints: {
+      health: '/health',
+      waitlist: '/api/waitlist'
+    }
+  });
 });
 
-// Graceful shutdown
-process.on('SIGINT', async () => {
-  console.log('\nℹ️  Shutting down server...');
-  await pool.end();
-  process.exit(0);
-});
+// Export for Vercel serverless
+module.exports = app;
+
+// Only listen if not in serverless environment
+if (process.env.NODE_ENV !== 'production') {
+  app.listen(PORT, () => {
+    console.log(`🚀 Server running on http://localhost:${PORT}`);
+  });
+}
