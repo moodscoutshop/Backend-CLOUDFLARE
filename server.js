@@ -282,7 +282,154 @@ app.delete('/api/waitlist/:email', async (req, res) => {
   }
 });
 
-// Etsy Search Endpoint
+// Unified Search Endpoint - Detects type and routes to appropriate handler
+app.post('/api/unified-search', async (req, res) => {
+  const { query } = req.body;
+  console.log('🔄 Backend Unified Search initiated for:', query);
+
+  if (!query || !query.trim()) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Search query cannot be empty' 
+    });
+  }
+
+  try {
+    // Regex to check for Pinterest board URL
+    const pinterestUrlRegex = /^https:\/\/(www\.)?pinterest\.com\/[a-zA-Z0-9_]+\/[a-zA-Z0-9_-]+\/?$/;
+
+    if (pinterestUrlRegex.test(query)) {
+      console.log("✅ Detected as Pinterest URL, forwarding to Pinterest API endpoint...");
+      
+      // Forward to Pinterest endpoint which will call Python API
+      try {
+        const pinterestResponse = await fetch(`http://localhost:${PORT}/api/pinterest/search`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: query })
+        });
+        
+        const pinterestData = await pinterestResponse.json();
+        
+        return res.status(200).json({
+          success: pinterestData.success,
+          message: pinterestData.message || 'Pinterest URL processed',
+          searchType: 'pinterest',
+          results: pinterestData.results || [],
+          data: pinterestData.data || null
+        });
+      } catch (error) {
+        console.error('❌ Error calling Pinterest endpoint:', error.message);
+        return res.status(500).json({
+          success: false,
+          message: 'Error processing Pinterest URL',
+          error: error.message
+        });
+      }
+    } else {
+      console.log("✅ Detected as Keyword, calling dummy Etsy logic.");
+      // Etsy dummy response
+      res.status(200).json({ 
+        success: true, 
+        message: 'Etsy keyword received and processed (dummy)',
+        searchType: 'etsy',
+        results: []
+      });
+    }
+  } catch (error) {
+    console.error('❌ Unified Search error:', error.message);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error during unified search',
+      error: error.message
+    });
+  }
+});
+
+// Pinterest Search Endpoint - Calls Python API
+app.post('/api/pinterest/search', async (req, res) => {
+  const { url } = req.body;
+  console.log('🔗 Pinterest URL received:', url);
+  
+  if (!url) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Pinterest URL is required' 
+    });
+  }
+
+  try {
+    // Call Python API
+    const PYTHON_API_URL = process.env.PYTHON_API_URL || 'http://localhost:5001';
+    
+    console.log(`📡 Calling Python API at ${PYTHON_API_URL}...`);
+    
+    const response = await fetch(`${PYTHON_API_URL}/api/pinterest/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ url: url }),
+      timeout: 300000, // 5 minutes timeout for processing
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('❌ Python API error:', errorText);
+      return res.status(response.status).json({
+        success: false,
+        message: 'Python API request failed',
+        error: errorText
+      });
+    }
+
+    const data = await response.json();
+    
+    console.log('✅ Python API response received');
+    console.log(`   Board: ${data.board_name}`);
+    console.log(`   Images: ${data.total_images}`);
+    console.log(`   Products: ${data.total_products_found}`);
+    
+    // Return formatted response
+    res.status(200).json({
+      success: data.success,
+      message: data.message || 'Pinterest board analyzed successfully',
+      board_name: data.board_name,
+      total_images: data.total_images,
+      total_products_found: data.total_products_found,
+      processing_time: data.processing_time,
+      results: data.results || [],
+      data: data
+    });
+
+  } catch (error) {
+    console.error('❌ Error calling Python API:', error.message);
+    
+    // Check if Python API is running
+    if (error.code === 'ECONNREFUSED') {
+      return res.status(503).json({
+        success: false,
+        message: 'Python API is not running. Please start it with: python pinterest_api.py',
+        error: 'Connection refused'
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      message: 'Error processing Pinterest URL',
+      error: error.message
+    });
+  }
+});
+
+// Dummy Etsy Keyword Search Endpoint (kept for backward compatibility)
+app.post('/api/etsy/keyword-search-dummy', async (req, res) => {
+  const { keyword } = req.body;
+  console.log('🛍️ Backend Etsy keyword searched (dummy):', keyword);
+  res.status(200).json({ success: true, message: 'Etsy keyword received and processed (dummy)', results: [] });
+});
+
+// Etsy Search Endpoint (UNTOUCHED - for future when API is working)
 app.get('/api/etsy/search', async (req, res) => {
   const { q, limit = 12 } = req.query;
 
