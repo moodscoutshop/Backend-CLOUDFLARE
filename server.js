@@ -2,15 +2,28 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const { Client } = require('pg');
-const fetch = require('node-fetch');
+const path = require('path');
+const fs = require('fs');
 require('dotenv').config();
+
+// Import custom services - Node.js only (no Python dependency)
+const { analyzeImageWithGemini } = require('./services/gemini-service');
+const { createGridFromDirectory } = require('./services/image-grid-service');
+const { scoreAndRankProducts } = require('./services/scoring-service');
+const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
+const { searchZart, searchZartCombined } = require('./services/zart-scraper');
+const { closeBrowser } = require('./services/puppeteer-service');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors());
-app.use(bodyParser.json());
+app.use(bodyParser.json({ limit: '50mb' }));
+app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
+
+// Serve static files from pinterest_downloads directory
+app.use('/pinterest_downloads', express.static('pinterest_downloads'));
 
 // Create a new database client for each request (better for serverless)
 const getClient = async () => {
@@ -38,18 +51,241 @@ const testConnection = async () => {
   }
 };
 
-// API Routes
+// ============================================================================
+// SSE HELPER FUNCTIONS
+// ============================================================================
 
-// POST - Add waitlister (FIXED FOR SERVERLESS)
+/**
+ * Send SSE event to client
+ */
+function sendSSE(res, event, data) {
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
+// ============================================================================
+// SSE STREAMING SEARCH ENDPOINT
+// ============================================================================
+
+app.get('/api/search/stream', async (req, res) => {
+  const { query } = req.query;
+  
+  console.log('\n' + '='.repeat(60));
+  console.log('🔄 SSE Stream Search initiated');
+  console.log('='.repeat(60));
+  console.log(`Query: ${query}`);
+  
+  // Set SSE headers
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.flushHeaders();
+  
+  // Handle client disconnect
+  req.on('close', () => {
+    console.log('📴 Client disconnected');
+  });
+  
+  if (!query || !query.trim()) {
+    sendSSE(res, 'error', { message: 'Search query cannot be empty' });
+    res.end();
+    return;
+  }
+  
+  const startTime = Date.now();
+  
+  try {
+    // Detect search type
+    const isPinterest = isPinterestUrl(query);
+    
+    if (isPinterest) {
+      // ============================================
+      // PINTEREST URL FLOW
+      // ============================================
+      console.log('📌 Detected Pinterest URL');
+      sendSSE(res, 'status', { step: 'pinterest', message: 'Fetching Pinterest images...' });
+      
+      // Step 1: Scrape Pinterest
+      const scrapeResult = await scrapePinterestBoard(query, 16);
+      
+      if (!scrapeResult.success || scrapeResult.images.length === 0) {
+        sendSSE(res, 'error', { message: 'Failed to scrape Pinterest board' });
+        res.end();
+        return;
+      }
+      
+      // Send Pinterest images immediately
+      sendSSE(res, 'pinterest_images', {
+        board_name: scrapeResult.board_name,
+        total_images: scrapeResult.total_images,
+        images: scrapeResult.images.map(img => ({
+          index: img.index,
+          url: img.url,
+          localUrl: img.localUrl,
+        }))
+      });
+      
+      // Step 2: Create grid and analyze with AI
+      sendSSE(res, 'status', { step: 'analysis', message: 'Analyzing images with AI...' });
+      
+      let imageForAnalysis;
+      
+      // Skip grid creation if only 1 image - use it directly
+      if (scrapeResult.images.length === 1) {
+        console.log('\n📷 Single image detected, using directly for analysis...');
+        imageForAnalysis = scrapeResult.images[0].path;
+      } else {
+        // Create grid for multiple images
+        console.log('\n📐 Creating image grid...');
+        const gridOutputPath = path.join(scrapeResult.board_dir, 'combined_grid.jpg');
+        
+        let gridResult;
+        try {
+          gridResult = await createGridFromDirectory(scrapeResult.board_dir, gridOutputPath, 16);
+          console.log(`   ✅ Grid created: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
+          imageForAnalysis = gridResult.gridPath;
+        } catch (gridError) {
+          console.error('   ⚠️ Grid creation failed:', gridError.message);
+          // Fallback: use first image
+          imageForAnalysis = scrapeResult.images[0]?.path;
+        }
+      }
+      
+      // Analyze with Gemini Vision
+      console.log('\n🤖 Analyzing with Gemini Vision...');
+      const analysis = await analyzeImageWithGemini(imageForAnalysis);
+      
+      console.log(`   ✅ Category: ${analysis.category}`);
+      console.log(`   ✅ Theme: ${analysis.theme}`);
+      console.log(`   ✅ Contents: ${analysis.contents?.join(', ')}`);
+      console.log(`   ✅ Colors: ${analysis.color_palette?.join(', ')}`);
+      
+      // Send analysis immediately
+      sendSSE(res, 'analysis', {
+        category: analysis.category,
+        theme: analysis.theme,
+        contents: analysis.contents || [],
+        color_palette: analysis.color_palette || [],
+        summary: analysis.summary,
+        model_used: analysis.model_used
+      });
+      
+      // Step 3: Search ZART with combined keywords
+      // Product count based on CONTENTS only (not colors)
+      const contentsCount = (analysis.contents || []).length;
+      sendSSE(res, 'status', { 
+        step: 'products', 
+        message: `Finding ${contentsCount} matching products on ZART...` 
+      });
+      
+      // Combine contents for search query (colors used for scoring, not searching)
+      const searchKeywords = [...(analysis.contents || [])];
+      const combinedQuery = searchKeywords.join(' ');
+      const productCount = Math.max(contentsCount, 4); // Minimum 4 products
+      
+      console.log(`\n🛍️ Searching ZART with: "${combinedQuery}"`);
+      console.log(`   Target products: ${productCount}`);
+      
+      const products = await searchZart(combinedQuery, productCount);
+      
+      // Add search_query to each product
+      const productsWithQuery = products.map(p => ({
+        ...p,
+        search_query: combinedQuery
+      }));
+      
+      // Score products
+      console.log('\n📊 Scoring products...');
+      const scoredProducts = scoreAndRankProducts(productsWithQuery, analysis);
+      
+      // Debug: Log scoring
+      scoredProducts.forEach((p, i) => {
+        console.log(`   ${i + 1}. ${p.name?.substring(0, 40)}... Score: ${p.matchScore}`);
+        console.log(`      Breakdown: C:${p.scoreBreakdown?.content} L:${p.scoreBreakdown?.color} Cat:${p.scoreBreakdown?.category} T:${p.scoreBreakdown?.theme}`);
+      });
+      
+      // Send products
+      sendSSE(res, 'products', {
+        products: scoredProducts.map(p => ({
+          name: p.name,
+          url: p.url,
+          image: p.image,
+          price: p.price,
+          description: p.description || '',
+          search_query: p.search_query,
+          match_score: p.matchScore,
+          score_breakdown: p.scoreBreakdown
+        })),
+        total_products: scoredProducts.length
+      });
+      
+      // Send completion
+      const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
+      sendSSE(res, 'complete', {
+        success: true,
+        searchType: 'pinterest',
+        processing_time: parseFloat(processingTime)
+      });
+      
+    } else {
+      // ============================================
+      // KEYWORD SEARCH FLOW (Direct ZART search)
+      // ============================================
+      console.log('🔤 Detected keyword search');
+      sendSSE(res, 'status', { step: 'products', message: `Searching ZART for "${query}"...` });
+      
+      // Search ZART directly with keyword
+      console.log(`\n🛍️ Direct ZART search: "${query}"`);
+      const products = await searchZart(query, 6);
+      
+      // For keyword search, we don't have analysis so create minimal scoring
+      const productsWithScore = products.map((p, index) => ({
+        ...p,
+        search_query: query,
+        match_score: 100 - (index * 5), // Simple ranking by search result order
+        score_breakdown: {
+          content: 100 - (index * 5),
+          color: 0,
+          category: 0,
+          theme: 0
+        }
+      }));
+      
+      // Send products
+      sendSSE(res, 'products', {
+        products: productsWithScore,
+        total_products: productsWithScore.length
+      });
+      
+      // Send completion
+      const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
+      sendSSE(res, 'complete', {
+        success: true,
+        searchType: 'keyword',
+        processing_time: parseFloat(processingTime)
+      });
+    }
+    
+  } catch (error) {
+    console.error('\n❌ Stream error:', error.message);
+    sendSSE(res, 'error', { message: error.message });
+  }
+  
+  res.end();
+});
+
+// ============================================================================
+// WAITLIST ENDPOINTS (Unchanged)
+// ============================================================================
+
+// POST - Add waitlister
 app.post('/api/waitlist', async (req, res) => {
   await testConnection();
   
   const { name, email, phone, categories, category, reason } = req.body;
-
-  // Handle both single category (backward compatibility) and multiple categories
   const finalCategories = categories || (category ? [category] : []);
 
-  // Validation
   if (!name || !email || !phone || !reason) {
     return res.status(400).json({ 
       success: false, 
@@ -57,7 +293,6 @@ app.post('/api/waitlist', async (req, res) => {
     });
   }
 
-  // Validate categories
   if (!finalCategories || !Array.isArray(finalCategories) || finalCategories.length === 0) {
     return res.status(400).json({ 
       success: false, 
@@ -68,16 +303,10 @@ app.post('/api/waitlist', async (req, res) => {
   let client;
   
   try {
-    // Create new client connection
     client = await getClient();
     
-    console.log('📊 Processing waitlist submission for:', email);
-
-    // Check if email already exists
     const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
     const checkResult = await client.query(checkQuery, [email]);
-
-    console.log('🔍 Duplicate check - found:', checkResult.rowCount, 'existing records');
 
     if (checkResult.rows.length > 0) {
       await client.end();
@@ -87,31 +316,16 @@ app.post('/api/waitlist', async (req, res) => {
       });
     }
 
-    // Insert new waitlister - store categories as JSON in the category column
     const insertQuery = `
       INSERT INTO waitlisters (name, email, phone, category, reason, created_at)
       VALUES ($1, $2, $3, $4, $5, NOW())
       RETURNING *
     `;
     
-    console.log('💾 Inserting new waitlister:', { name, email, categories: finalCategories });
-    
     const result = await client.query(insertQuery, [
-      name, 
-      email, 
-      phone, 
-      JSON.stringify(finalCategories), // Store as JSON array in category column
-      reason
+      name, email, phone, JSON.stringify(finalCategories), reason
     ]);
-
-    console.log('✅ Successfully inserted! ID:', result.rows[0].id);
     
-    // Verify the insert immediately
-    const verifyQuery = 'SELECT COUNT(*) as total FROM waitlisters';
-    const verifyResult = await client.query(verifyQuery);
-    console.log('📈 Total waitlisters in database:', verifyResult.rows[0].total);
-    
-    // Close connection
     await client.end();
 
     res.status(201).json({ 
@@ -129,15 +343,8 @@ app.post('/api/waitlist', async (req, res) => {
     });
 
   } catch (error) {
-    if (client) {
-      try {
-        await client.end();
-      } catch (endError) {
-        console.error('Error closing client:', endError.message);
-      }
-    }
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
-    console.error('Full error stack:', error.stack);
     res.status(500).json({ 
       success: false, 
       message: 'Server error. Please try again.',
@@ -146,18 +353,14 @@ app.post('/api/waitlist', async (req, res) => {
   }
 });
 
-// GET - Retrieve all waitlisters (for admin)
+// GET - Retrieve all waitlisters
 app.get('/api/waitlist', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
-    const result = await client.query(
-      'SELECT * FROM waitlisters ORDER BY created_at DESC'
-    );
+    const result = await client.query('SELECT * FROM waitlisters ORDER BY created_at DESC');
     
     const waitlisters = result.rows.map(row => ({
       ...row,
@@ -173,25 +376,18 @@ app.get('/api/waitlist', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 // GET - Get waitlist count
 app.get('/api/waitlist/count', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
     const result = await client.query('SELECT COUNT(*) FROM waitlisters');
-    
     await client.end();
     
     res.status(200).json({ 
@@ -200,71 +396,26 @@ app.get('/api/waitlist/count', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
-  }
-});
-
-// GET - Get category statistics
-app.get('/api/waitlist/categories/stats', async (req, res) => {
-  await testConnection();
-  
-  let client;
-  
-  try {
-    client = await getClient();
-    
-    const result = await client.query(`
-      SELECT 
-        jsonb_array_elements_text(category) as category,
-        COUNT(*) as count
-      FROM waitlisters 
-      WHERE category IS NOT NULL
-      GROUP BY category
-      ORDER BY count DESC
-    `);
-    
-    await client.end();
-    
-    res.status(200).json({ 
-      success: true, 
-      data: result.rows
-    });
-  } catch (error) {
-    if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 // DELETE - Remove from waitlist
 app.delete('/api/waitlist/:email', async (req, res) => {
   await testConnection();
-  
   const { email } = req.params;
   let client;
 
   try {
     client = await getClient();
-    
     const result = await client.query(
       'DELETE FROM waitlisters WHERE email = $1 RETURNING *',
       [email]
     );
-
     await client.end();
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Email not found' 
-      });
+      return res.status(404).json({ success: false, message: 'Email not found' });
     }
 
     res.status(200).json({ 
@@ -274,256 +425,94 @@ app.delete('/api/waitlist/:email', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
-// Unified Search Endpoint - Detects type and routes to appropriate handler
+// ============================================================================
+// LEGACY ENDPOINTS (For backward compatibility)
+// ============================================================================
+
+// Unified search - redirects to appropriate handler
 app.post('/api/unified-search', async (req, res) => {
   const { query } = req.body;
-  console.log('🔄 Backend Unified Search initiated for:', query);
-
-  if (!query || !query.trim()) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Search query cannot be empty' 
-    });
-  }
-
-  try {
-    // Regex to check for Pinterest board URL
-    const pinterestUrlRegex = /^https:\/\/(www\.)?pinterest\.com\/[a-zA-Z0-9_]+\/[a-zA-Z0-9_-]+\/?$/;
-
-    if (pinterestUrlRegex.test(query)) {
-      console.log("✅ Detected as Pinterest URL, forwarding to Pinterest API endpoint...");
-      
-      // Forward to Pinterest endpoint which will call Python API
-      try {
-        const pinterestResponse = await fetch(`http://localhost:${PORT}/api/pinterest/search`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: query })
-        });
-        
-        const pinterestData = await pinterestResponse.json();
-        
-        return res.status(200).json({
-          success: pinterestData.success,
-          message: pinterestData.message || 'Pinterest URL processed',
-          searchType: 'pinterest',
-          results: pinterestData.results || [],
-          data: pinterestData.data || null
-        });
-      } catch (error) {
-        console.error('❌ Error calling Pinterest endpoint:', error.message);
-        return res.status(500).json({
-          success: false,
-          message: 'Error processing Pinterest URL',
-          error: error.message
-        });
-      }
-    } else {
-      console.log("✅ Detected as Keyword, calling dummy Etsy logic.");
-      // Etsy dummy response
-      res.status(200).json({ 
-        success: true, 
-        message: 'Etsy keyword received and processed (dummy)',
-        searchType: 'etsy',
-        results: []
-      });
-    }
-  } catch (error) {
-    console.error('❌ Unified Search error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error during unified search',
-      error: error.message
-    });
-  }
-});
-
-// Pinterest Search Endpoint - Calls Python API
-app.post('/api/pinterest/search', async (req, res) => {
-  const { url } = req.body;
-  console.log('🔗 Pinterest URL received:', url);
+  console.log('🔄 Legacy unified-search called, redirecting to SSE endpoint');
   
-  if (!url) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Pinterest URL is required' 
-    });
+  // For legacy support, make a non-streaming response
+  if (!query || !query.trim()) {
+    return res.status(400).json({ success: false, message: 'Search query cannot be empty' });
   }
-
+  
   try {
-    // Call Python API
-    const PYTHON_API_URL = process.env.PYTHON_API_URL || 'http://localhost:5001';
+    const isPinterest = isPinterestUrl(query);
     
-    console.log(`📡 Calling Python API at ${PYTHON_API_URL}...`);
-    
-    const response = await fetch(`${PYTHON_API_URL}/api/pinterest/analyze`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ url: url }),
-      timeout: 300000, // 5 minutes timeout for processing
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('❌ Python API error:', errorText);
-      return res.status(response.status).json({
-        success: false,
-        message: 'Python API request failed',
-        error: errorText
+    if (isPinterest) {
+      // Pinterest flow
+      const scrapeResult = await scrapePinterestBoard(query, 16);
+      
+      if (!scrapeResult.success) {
+        return res.status(500).json({ success: false, message: 'Failed to scrape Pinterest' });
+      }
+      
+      // Create grid and analyze
+      const gridOutputPath = path.join(scrapeResult.board_dir, 'combined_grid.jpg');
+      const gridResult = await createGridFromDirectory(scrapeResult.board_dir, gridOutputPath, 16);
+      const analysis = await analyzeImageWithGemini(gridResult.gridPath);
+      
+      // Search ZART
+      const combinedQuery = [...(analysis.contents || [])].slice(0, 5).join(' ');
+      const products = await searchZart(combinedQuery, 6);
+      const scoredProducts = scoreAndRankProducts(products.map(p => ({ ...p, search_query: combinedQuery })), analysis);
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'pinterest',
+        board_name: scrapeResult.board_name,
+        total_images: scrapeResult.total_images,
+        analysis,
+        board_images: scrapeResult.images,
+        products: scoredProducts,
+        total_products: scoredProducts.length
+      });
+      
+    } else {
+      // Keyword search
+      const products = await searchZart(query, 6);
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'keyword',
+        products: products.map((p, i) => ({
+          ...p,
+          search_query: query,
+          match_score: 100 - (i * 5),
+          score_breakdown: { content: 100 - (i * 5), color: 0, category: 0, theme: 0 }
+        })),
+        total_products: products.length
       });
     }
-
-    const data = await response.json();
     
-    console.log('✅ Python API response received');
-    console.log(`   Board: ${data.board_name}`);
-    console.log(`   Images: ${data.total_images}`);
-    console.log(`   Products: ${data.total_products_found}`);
-    
-    // Return formatted response
-    res.status(200).json({
-      success: data.success,
-      message: data.message || 'Pinterest board analyzed successfully',
-      board_name: data.board_name,
-      total_images: data.total_images,
-      total_products_found: data.total_products_found,
-      processing_time: data.processing_time,
-      results: data.results || [],
-      data: data
-    });
-
   } catch (error) {
-    console.error('❌ Error calling Python API:', error.message);
-    
-    // Check if Python API is running
-    if (error.code === 'ECONNREFUSED') {
-      return res.status(503).json({
-        success: false,
-        message: 'Python API is not running. Please start it with: python pinterest_api.py',
-        error: 'Connection refused'
-      });
-    }
-    
-    res.status(500).json({
-      success: false,
-      message: 'Error processing Pinterest URL',
-      error: error.message
-    });
+    console.error('❌ Error:', error.message);
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Dummy Etsy Keyword Search Endpoint (kept for backward compatibility)
-app.post('/api/etsy/keyword-search-dummy', async (req, res) => {
-  const { keyword } = req.body;
-  console.log('🛍️ Backend Etsy keyword searched (dummy):', keyword);
-  res.status(200).json({ success: true, message: 'Etsy keyword received and processed (dummy)', results: [] });
-});
+// ============================================================================
+// ADMIN & DEBUG ENDPOINTS
+// ============================================================================
 
-// Etsy Search Endpoint (UNTOUCHED - for future when API is working)
-app.get('/api/etsy/search', async (req, res) => {
-  const { q, limit = 12 } = req.query;
-
-  if (!q) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Search query is required' 
-    });
-  }
-
-  try {
-    console.log(`🔍 Searching Etsy for: "${q}"`);
-    
-    const etsyApiKey = process.env.ETSY_API_KEY;
-    
-    if (!etsyApiKey) {
-      console.error('❌ Etsy API key not configured');
-      return res.status(500).json({ 
-        success: false, 
-        message: 'Etsy API not configured' 
-      });
-    }
-
-    const apiUrl = `https://openapi.etsy.com/v3/application/listings/active?keywords=${encodeURIComponent(q)}&limit=${limit}`;
-    
-    const response = await fetch(apiUrl, {
-      method: 'GET',
-      headers: {
-        'x-api-key': etsyApiKey,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('❌ Etsy API error:', errorText);
-      return res.status(response.status).json({ 
-        success: false, 
-        message: 'Etsy API request failed',
-        error: errorText
-      });
-    }
-
-    const data = await response.json();
-    
-    const results = data.results.map(listing => ({
-      id: listing.listing_id,
-      title: listing.title,
-      price: listing.price ? `$${(listing.price.amount / listing.price.divisor).toFixed(2)}` : 'N/A',
-      image: listing.images && listing.images.length > 0 
-        ? listing.images[0].url_570xN 
-        : 'https://via.placeholder.com/570x570?text=No+Image',
-      url: listing.url,
-      shop: listing.shop_name || 'Unknown Shop',
-    }));
-
-    console.log(`✅ Found ${results.length} products`);
-
-    res.status(200).json({ 
-      success: true, 
-      count: results.length,
-      results: results
-    });
-
-  } catch (error) {
-    console.error('❌ Etsy search error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error during Etsy search',
-      error: error.message
-    });
-  }
-});
-
-// Admin endpoint - View all waitlisters with database info
 app.get('/api/admin/waitlisters', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
-    // Get total count
     const countResult = await client.query('SELECT COUNT(*) as total FROM waitlisters');
-    
-    // Get all data with database info
     const dataResult = await client.query(`
-      SELECT 
-        id, name, email, phone, category, reason, 
-        created_at,
-        current_database() as database_name
-      FROM waitlisters 
-      ORDER BY created_at DESC
+      SELECT id, name, email, phone, category, reason, created_at,
+             current_database() as database_name
+      FROM waitlisters ORDER BY created_at DESC
     `);
     
     const waitlisters = dataResult.rows.map(row => ({
@@ -541,53 +530,31 @@ app.get('/api/admin/waitlisters', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Debug endpoint - Show connection info
 app.get('/api/debug/connection', async (req, res) => {
   let client;
   
   try {
     client = await getClient();
-    
     const result = await client.query(`
-      SELECT 
-        current_database() as database_name,
-        current_user as user_name,
-        inet_server_addr() as server_ip,
-        version() as postgres_version,
-        (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
+      SELECT current_database() as database_name,
+             current_user as user_name,
+             version() as postgres_version,
+             (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
     `);
-    
     await client.end();
-    
-    const connectionString = process.env.DB_CONNECTION_STRING;
-    const maskedConnection = connectionString 
-      ? connectionString.replace(/:[^:@]+@/, ':****@') 
-      : 'Not set';
     
     res.status(200).json({
       success: true,
-      connection_string: maskedConnection,
       database_info: result.rows[0],
       timestamp: new Date().toISOString()
     });
   } catch (error) {
     if (client) await client.end();
-    res.status(500).json({
-      success: false,
-      error: error.message,
-      connection_string: process.env.DB_CONNECTION_STRING 
-        ? process.env.DB_CONNECTION_STRING.replace(/:[^:@]+@/, ':****@')
-        : 'Not set'
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -595,7 +562,7 @@ app.get('/api/debug/connection', async (req, res) => {
 app.get('/health', (req, res) => {
   res.status(200).json({ 
     status: 'OK', 
-    message: 'Server is running',
+    message: 'Server is running (Node.js only - no Python dependency)',
     timestamp: new Date().toISOString()
   });
 });
@@ -604,15 +571,30 @@ app.get('/health', (req, res) => {
 app.get('/', (req, res) => {
   res.status(200).json({ 
     message: 'MoodScout API',
-    version: '1.0.0',
+    version: '3.0.0',
+    note: 'Now using Node.js Puppeteer for all scraping (no Python)',
     endpoints: {
       health: '/health',
+      searchStream: '/api/search/stream?query=...',
+      unifiedSearch: '/api/unified-search',
       waitlist: '/api/waitlist',
       waitlistCount: '/api/waitlist/count',
       adminView: '/api/admin/waitlisters',
       debug: '/api/debug/connection'
     }
   });
+});
+
+// Cleanup on exit
+process.on('SIGINT', async () => {
+  console.log('\n🔒 Shutting down...');
+  await closeBrowser();
+  process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+  await closeBrowser();
+  process.exit(0);
 });
 
 // Export for Vercel serverless
@@ -622,5 +604,6 @@ module.exports = app;
 if (process.env.NODE_ENV !== 'production') {
   app.listen(PORT, () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`);
+    console.log('📌 Node.js only - no Python dependency required');
   });
 }
