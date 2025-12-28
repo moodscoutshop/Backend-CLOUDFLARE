@@ -130,6 +130,7 @@ async function downloadImage(page, imageUrl, savePath) {
 
 /**
  * Download image using fetch (faster for direct URLs)
+ * Saves to disk - for local development
  */
 async function downloadImageFetch(imageUrl, savePath) {
   const fs = require('fs');
@@ -163,6 +164,46 @@ async function downloadImageFetch(imageUrl, savePath) {
   }
 }
 
+/**
+ * Download image to memory buffer (Vercel compatible - no disk write)
+ * @param {string} imageUrl - URL to download
+ * @returns {Promise<Buffer|null>} Image buffer or null on failure
+ */
+async function downloadImageToBuffer(imageUrl) {
+  const fetch = require('node-fetch');
+  
+  try {
+    const response = await fetch(imageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      },
+      timeout: 15000,
+    });
+    
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    
+    const buffer = await response.buffer();
+    return buffer;
+  } catch (error) {
+    console.warn(`Failed to download ${imageUrl}: ${error.message}`);
+    return null;
+  }
+}
+
+/**
+ * Shuffle array using Fisher-Yates algorithm
+ */
+function shuffleArray(array) {
+  const shuffled = [...array];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
 module.exports = {
   getBrowser,
   closeBrowser,
@@ -170,5 +211,7 @@ module.exports = {
   closePage,
   downloadImage,
   downloadImageFetch,
+  downloadImageToBuffer,
+  shuffleArray,
   isVercel,
 };

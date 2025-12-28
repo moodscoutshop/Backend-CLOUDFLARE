@@ -7,11 +7,11 @@ const fs = require('fs');
 require('dotenv').config();
 
 // Import custom services - Node.js only (no Python dependency)
-const { analyzeImageWithGemini } = require('./services/gemini-service');
-const { createGridFromDirectory } = require('./services/image-grid-service');
+const { analyzeImageWithGemini, analyzeImageBufferWithGemini } = require('./services/gemini-service');
+const { createGridFromDirectory, createImageGridFromBuffers, isVercel } = require('./services/image-grid-service');
 const { scoreAndRankProducts } = require('./services/scoring-service');
 const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
-const { searchZart, searchZartCombined } = require('./services/zart-scraper');
+const { searchZart, searchZartCombined, searchZartBatched, enrichProductsWithDescriptions, NO_IMAGE_PLACEHOLDER } = require('./services/zart-scraper');
 const { closeBrowser } = require('./services/puppeteer-service');
 
 const app = express();
@@ -101,16 +101,17 @@ app.get('/api/search/stream', async (req, res) => {
     
     if (isPinterest) {
       // ============================================
-      // PINTEREST URL FLOW
+      // PINTEREST URL FLOW (In-Memory for Vercel)
       // ============================================
       console.log('📌 Detected Pinterest URL');
+      console.log(`   Mode: ${isVercel() ? 'In-Memory (Vercel)' : 'Local (File System)'}`);
       sendSSE(res, 'status', { step: 'pinterest', message: 'Fetching Pinterest images...' });
       
-      // Step 1: Scrape Pinterest
+      // Step 1: Scrape Pinterest (returns buffers for in-memory processing)
       const scrapeResult = await scrapePinterestBoard(query, 16);
       
       if (!scrapeResult.success || scrapeResult.images.length === 0) {
-        sendSSE(res, 'error', { message: 'Failed to scrape Pinterest board' });
+        sendSSE(res, 'error', { message: 'Failed to scrape Pinterest board. The board may be private or empty.' });
         res.end();
         return;
       }
@@ -130,31 +131,55 @@ app.get('/api/search/stream', async (req, res) => {
       sendSSE(res, 'status', { step: 'analysis', message: 'Analyzing images with AI...' });
       
       let imageForAnalysis;
+      let useBuffer = isVercel() || scrapeResult.images[0]?.buffer;
       
       // Skip grid creation if only 1 image - use it directly
       if (scrapeResult.images.length === 1) {
         console.log('\n📷 Single image detected, using directly for analysis...');
-        imageForAnalysis = scrapeResult.images[0].path;
+        if (useBuffer && scrapeResult.images[0].buffer) {
+          imageForAnalysis = scrapeResult.images[0].buffer;
+        } else {
+          imageForAnalysis = scrapeResult.images[0].path;
+        }
       } else {
         // Create grid for multiple images
         console.log('\n📐 Creating image grid...');
-        const gridOutputPath = path.join(scrapeResult.board_dir, 'combined_grid.jpg');
         
-        let gridResult;
         try {
-          gridResult = await createGridFromDirectory(scrapeResult.board_dir, gridOutputPath, 16);
-          console.log(`   ✅ Grid created: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
-          imageForAnalysis = gridResult.gridPath;
+          if (useBuffer) {
+            // In-memory grid creation for Vercel
+            const imageBuffers = scrapeResult.images.map(img => img.buffer).filter(b => b);
+            const gridResult = await createImageGridFromBuffers(imageBuffers);
+            console.log(`   ✅ Grid created in memory: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
+            imageForAnalysis = gridResult.gridBuffer;
+          } else {
+            // File-based grid creation for local
+            const gridOutputPath = path.join(scrapeResult.board_dir, 'combined_grid.jpg');
+            const gridResult = await createGridFromDirectory(scrapeResult.board_dir, gridOutputPath, 16);
+            console.log(`   ✅ Grid created: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
+            imageForAnalysis = gridResult.gridPath;
+          }
         } catch (gridError) {
           console.error('   ⚠️ Grid creation failed:', gridError.message);
           // Fallback: use first image
-          imageForAnalysis = scrapeResult.images[0]?.path;
+          if (useBuffer && scrapeResult.images[0]?.buffer) {
+            imageForAnalysis = scrapeResult.images[0].buffer;
+          } else {
+            imageForAnalysis = scrapeResult.images[0]?.path;
+          }
         }
       }
       
       // Analyze with Gemini Vision
       console.log('\n🤖 Analyzing with Gemini Vision...');
-      const analysis = await analyzeImageWithGemini(imageForAnalysis);
+      let analysis;
+      if (Buffer.isBuffer(imageForAnalysis)) {
+        // Use buffer-based analysis for Vercel
+        analysis = await analyzeImageBufferWithGemini(imageForAnalysis);
+      } else {
+        // Use file-based analysis for local
+        analysis = await analyzeImageWithGemini(imageForAnalysis);
+      }
       
       console.log(`   ✅ Category: ${analysis.category}`);
       console.log(`   ✅ Theme: ${analysis.theme}`);
@@ -173,52 +198,114 @@ app.get('/api/search/stream', async (req, res) => {
       
       // Step 3: Search ZART with combined keywords
       // Product count based on CONTENTS only (not colors)
-      const contentsCount = (analysis.contents || []).length;
-      sendSSE(res, 'status', { 
-        step: 'products', 
-        message: `Finding ${contentsCount} matching products on ZART...` 
-      });
-      
-      // Combine contents for search query (colors used for scoring, not searching)
       const searchKeywords = [...(analysis.contents || [])];
-      const combinedQuery = searchKeywords.join(' ');
-      const productCount = Math.max(contentsCount, 4); // Minimum 4 products
+      const contentsCount = searchKeywords.length;
       
-      console.log(`\n🛍️ Searching ZART with: "${combinedQuery}"`);
-      console.log(`   Target products: ${productCount}`);
-      
-      const products = await searchZart(combinedQuery, productCount);
-      
-      // Add search_query to each product
-      const productsWithQuery = products.map(p => ({
-        ...p,
-        search_query: combinedQuery
-      }));
-      
-      // Score products
-      console.log('\n📊 Scoring products...');
-      const scoredProducts = scoreAndRankProducts(productsWithQuery, analysis);
-      
-      // Debug: Log scoring
-      scoredProducts.forEach((p, i) => {
-        console.log(`   ${i + 1}. ${p.name?.substring(0, 40)}... Score: ${p.matchScore}`);
-        console.log(`      Breakdown: C:${p.scoreBreakdown?.content} L:${p.scoreBreakdown?.color} Cat:${p.scoreBreakdown?.category} T:${p.scoreBreakdown?.theme}`);
-      });
-      
-      // Send products
-      sendSSE(res, 'products', {
-        products: scoredProducts.map(p => ({
-          name: p.name,
-          url: p.url,
-          image: p.image,
-          price: p.price,
-          description: p.description || '',
-          search_query: p.search_query,
-          match_score: p.matchScore,
-          score_breakdown: p.scoreBreakdown
-        })),
-        total_products: scoredProducts.length
-      });
+      if (contentsCount === 0) {
+        console.log('\n⚠️ No content keywords extracted from analysis');
+        sendSSE(res, 'products', {
+          products: [],
+          total_products: 0,
+          message: 'No product keywords could be extracted from the images.'
+        });
+      } else {
+        sendSSE(res, 'status', { 
+          step: 'products', 
+          message: `Finding ${contentsCount} matching products on ZART...` 
+        });
+        
+        // Combine contents for search query (colors used for scoring, not searching)
+        const combinedQuery = searchKeywords.join(' ');
+        const productCount = Math.max(contentsCount, 4); // Minimum 4 products
+        
+        console.log(`\n🛍️ Searching ZART with: "${combinedQuery}"`);
+        console.log(`   Target products: ${productCount}`);
+        
+        let products = await searchZart(combinedQuery, productCount);
+        
+        // Check if results are meaningful (not just generic items like Gift Cards)
+        const isGenericResult = (p) => {
+          const genericTerms = ['gift card', 'gift cards', 'voucher', 'e-gift'];
+          const name = (p.name || '').toLowerCase();
+          return genericTerms.some(term => name.includes(term));
+        };
+        
+        const meaningfulProducts = products.filter(p => !isGenericResult(p));
+        const needsFallback = products.length === 0 || 
+                              meaningfulProducts.length === 0 || 
+                              products.length < Math.min(productCount, 3);
+        
+        // Fallback to batched search if no meaningful results or too few results
+        if (needsFallback) {
+          console.log(`\n⚠️ Combined search returned ${products.length} results (${meaningfulProducts.length} meaningful), trying batched search...`);
+          sendSSE(res, 'status', { 
+            step: 'products', 
+            message: 'Trying alternative search strategy...' 
+          });
+          const batchedProducts = await searchZartBatched(searchKeywords);
+          
+          // Merge batched results with any meaningful products from combined search
+          if (batchedProducts.length > 0) {
+            // Dedupe by URL
+            const existingUrls = new Set(meaningfulProducts.map(p => p.url));
+            const newProducts = batchedProducts.filter(p => !existingUrls.has(p.url) && !isGenericResult(p));
+            products = [...meaningfulProducts, ...newProducts];
+          } else if (meaningfulProducts.length > 0) {
+            products = meaningfulProducts;
+          }
+          // If still no results, keep original products as last resort
+        }
+        
+        // Handle no results
+        if (products.length === 0) {
+          console.log('\n❌ No products found after all search strategies');
+          sendSSE(res, 'products', {
+            products: [],
+            total_products: 0,
+            message: 'No matching products found on ZART.'
+          });
+        } else {
+          // Enrich products with descriptions from product pages
+          sendSSE(res, 'status', { 
+            step: 'products', 
+            message: `Fetching details for ${products.length} products...` 
+          });
+          
+          const enrichedProducts = await enrichProductsWithDescriptions(products);
+          
+          // Add search_query to each product and ensure valid image
+          const productsWithQuery = enrichedProducts.map(p => ({
+            ...p,
+            search_query: p.search_query || combinedQuery,
+            image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+          }));
+          
+          // Score products
+          console.log('\n📊 Scoring products...');
+          const scoredProducts = scoreAndRankProducts(productsWithQuery, analysis);
+          
+          // Debug: Log scoring
+          scoredProducts.forEach((p, i) => {
+            console.log(`   ${i + 1}. ${p.name?.substring(0, 40)}... Score: ${p.matchScore}`);
+            console.log(`      Breakdown: C:${p.scoreBreakdown?.content} L:${p.scoreBreakdown?.color} Cat:${p.scoreBreakdown?.category} T:${p.scoreBreakdown?.theme}`);
+          });
+          
+          // Send products
+          sendSSE(res, 'products', {
+            products: scoredProducts.map(p => ({
+              name: p.name,
+              url: p.url,
+              image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+              price: p.price,
+              description: p.description || '',
+              search_query: p.search_query,
+              match_score: p.matchScore,
+              score_breakdown: p.scoreBreakdown
+            })),
+            total_products: scoredProducts.length
+          });
+        }
+      }
       
       // Send completion
       const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
@@ -237,26 +324,40 @@ app.get('/api/search/stream', async (req, res) => {
       
       // Search ZART directly with keyword
       console.log(`\n🛍️ Direct ZART search: "${query}"`);
-      const products = await searchZart(query, 6);
+      let products = await searchZart(query, 6);
       
-      // For keyword search, we don't have analysis so create minimal scoring
-      const productsWithScore = products.map((p, index) => ({
-        ...p,
-        search_query: query,
-        match_score: 100 - (index * 5), // Simple ranking by search result order
-        score_breakdown: {
-          content: 100 - (index * 5),
-          color: 0,
-          category: 0,
-          theme: 0
-        }
-      }));
-      
-      // Send products
-      sendSSE(res, 'products', {
-        products: productsWithScore,
-        total_products: productsWithScore.length
-      });
+      // Handle no results
+      if (products.length === 0) {
+        console.log('\n❌ No products found for keyword search');
+        sendSSE(res, 'products', {
+          products: [],
+          total_products: 0,
+          message: 'No results found'
+        });
+      } else {
+        // Enrich products with descriptions
+        const enrichedProducts = await enrichProductsWithDescriptions(products);
+        
+        // For keyword search, we don't have analysis so create minimal scoring
+        const productsWithScore = enrichedProducts.map((p, index) => ({
+          ...p,
+          search_query: query,
+          image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+          match_score: 100 - (index * 5), // Simple ranking by search result order
+          score_breakdown: {
+            content: 100 - (index * 5),
+            color: 0,
+            category: 0,
+            theme: 0
+          }
+        }));
+        
+        // Send products
+        sendSSE(res, 'products', {
+          products: productsWithScore,
+          total_products: productsWithScore.length
+        });
+      }
       
       // Send completion
       const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);

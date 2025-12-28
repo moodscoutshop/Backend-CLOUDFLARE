@@ -1,13 +1,14 @@
 /**
  * Pinterest Scraper Service for MoodScout
  * Node.js implementation using Puppeteer
+ * Supports in-memory processing for Vercel deployment
  */
 
 const path = require('path');
 const fs = require('fs');
-const { createPage, closePage, downloadImageFetch } = require('./puppeteer-service');
+const { createPage, closePage, downloadImageToBuffer, shuffleArray, isVercel } = require('./puppeteer-service');
 
-// Download directory
+// Download directory (only used in local development)
 const DOWNLOAD_DIR = path.join(__dirname, '..', 'pinterest_downloads');
 
 /**
@@ -29,20 +30,67 @@ function extractBoardName(url) {
 }
 
 /**
- * Scrape Pinterest board images
+ * Expand shortened Pinterest URL (pin.it)
+ */
+async function expandPinterestUrl(url) {
+  if (!url.includes('pin.it')) {
+    return url;
+  }
+  
+  console.log('   📎 Expanding shortened URL...');
+  const { createPage, closePage } = require('./puppeteer-service');
+  let page = null;
+  
+  try {
+    page = await createPage();
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    const expandedUrl = page.url();
+    console.log(`   📎 Expanded to: ${expandedUrl}`);
+    return expandedUrl;
+  } catch (error) {
+    console.log(`   ⚠️ Failed to expand URL: ${error.message}`);
+    return url;
+  } finally {
+    await closePage(page);
+  }
+}
+
+/**
+ * Clean up existing board directory before scraping
+ */
+function cleanupExistingBoard(boardName) {
+  if (isVercel()) return; // Skip on Vercel (no filesystem)
+  
+  const boardDir = path.join(DOWNLOAD_DIR, boardName);
+  if (fs.existsSync(boardDir)) {
+    fs.rmSync(boardDir, { recursive: true, force: true });
+    console.log(`   🗑️ Cleaned up existing folder: ${boardDir}`);
+  }
+}
+
+/**
+ * Scrape Pinterest board images (In-Memory for Vercel)
  * @param {string} url - Pinterest board URL
  * @param {number} maxImages - Maximum number of images to download (default: 16)
- * @returns {Promise<Object>} Scraping result with board info and images
+ * @returns {Promise<Object>} Scraping result with board info and image buffers
  */
-async function scrapePinterestBoard(url, maxImages = 16) {
-  console.log(`\n📌 Scraping Pinterest board: ${url}`);
+async function scrapePinterestBoard(inputUrl, maxImages = 16) {
+  console.log(`\n📌 Scraping Pinterest board: ${inputUrl}`);
   console.log(`   Max images: ${maxImages}`);
+  console.log(`   Mode: ${isVercel() ? 'In-Memory (Vercel)' : 'Local (File System)'}`);
+  
+  // Expand shortened URLs if needed
+  const url = await expandPinterestUrl(inputUrl);;
   
   const boardName = extractBoardName(url);
+  
+  // Clean up existing folder before creating new one (local only)
+  cleanupExistingBoard(boardName);
+  
   const boardDir = path.join(DOWNLOAD_DIR, boardName);
   
-  // Create directory
-  if (!fs.existsSync(boardDir)) {
+  // Create directory for local development
+  if (!isVercel() && !fs.existsSync(boardDir)) {
     fs.mkdirSync(boardDir, { recursive: true });
   }
   
@@ -52,128 +100,227 @@ async function scrapePinterestBoard(url, maxImages = 16) {
   try {
     page = await createPage();
     
-    // Navigate to Pinterest board
+    // Navigate to Pinterest board - use networkidle2 for more reliable content loading
     console.log('   🌐 Loading Pinterest page...');
     await page.goto(url, { 
-      waitUntil: 'networkidle2',
-      timeout: 30000 
+      waitUntil: 'networkidle2',  // Wait for network to be idle
+      timeout: 45000 
     });
     
-    // Wait for images to load
-    await page.waitForSelector('img', { timeout: 10000 });
+    // Debug: Log page title and URL
+    const pageTitle = await page.title();
+    const currentUrl = page.url();
+    console.log(`   📄 Page title: ${pageTitle}`);
+    console.log(`   📍 Current URL: ${currentUrl}`);
     
-    // Scroll to load more images
-    console.log('   📜 Scrolling to load more images...');
-    let previousHeight = 0;
-    let scrollAttempts = 0;
-    const maxScrollAttempts = 5;
+    // Check if we got redirected to login or an error page
+    if (currentUrl.includes('/login') || currentUrl.includes('accounts.google.com')) {
+      console.log('   ⚠️ Redirected to login page!');
+      throw new Error('Pinterest requires login to view this board');
+    }
     
-    while (scrollAttempts < maxScrollAttempts) {
-      // Get current image count
-      const currentImageCount = await page.evaluate(() => {
-        return document.querySelectorAll('img[src*="pinimg.com"]').length;
-      });
-      
-      if (currentImageCount >= maxImages) {
-        console.log(`   ✅ Found ${currentImageCount} images, stopping scroll`);
+    // Wait for the board list container to appear - try multiple selectors
+    let boardListFound = false;
+    const selectors = ['div[role="list"]', '[data-test-id="board-feed"]', '[data-test-id="pin-grid"]', 'div[data-grid-item]'];
+    
+    for (const selector of selectors) {
+      try {
+        await page.waitForSelector(selector, { timeout: 8000 });
+        console.log(`   ✅ Found content with selector: ${selector}`);
+        boardListFound = true;
         break;
-      }
-      
-      // Scroll down
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
-      const currentHeight = await page.evaluate(() => document.body.scrollHeight);
-      if (currentHeight === previousHeight) {
-        scrollAttempts++;
-      } else {
-        scrollAttempts = 0;
-        previousHeight = currentHeight;
+      } catch (e) {
+        console.log(`   ⚠️ Selector not found: ${selector}`);
       }
     }
     
-    // Extract image URLs - ONLY from the board area (role="list" containing role="listitem")
-    console.log('   🔍 Extracting image URLs from board area only...');
-    const imageUrls = await page.evaluate((max) => {
+    if (!boardListFound) {
+      console.log('   ⚠️ No board content selectors found, checking for images directly...');
+    }
+    
+    // Short wait for images to render
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    
+    // IMPORTANT: Do NOT scroll - scrolling loads "More ideas" / recommendations
+    // Extract ONLY from the FIRST div[role="list"] which is the actual board grid
+    console.log('   🔍 Extracting image URLs from board ONLY (NO SCROLL)...');
+    
+    // Debug: Analyze page structure to understand what we're dealing with
+    const pageAnalysis = await page.evaluate(() => {
+      const allLists = document.querySelectorAll('div[role="list"]');
+      const analysis = {
+        totalListContainers: allLists.length,
+        lists: []
+      };
+      
+      allLists.forEach((list, idx) => {
+        const listItems = list.querySelectorAll(':scope > div[role="listitem"]');
+        const gridItems = list.querySelectorAll(':scope > [data-grid-item="true"]');
+        const pinsWithSlotIndex = list.querySelectorAll('div[data-test-id="pin"][data-test-pin-slot-index]');
+        const images = list.querySelectorAll('img[src*="pinimg.com"]');
+        
+        analysis.lists.push({
+          index: idx,
+          directListItems: listItems.length,
+          directGridItems: gridItems.length,
+          pinsWithSlotIndex: pinsWithSlotIndex.length,
+          imagesCount: images.length
+        });
+      });
+      
+      return analysis;
+    });
+    
+    console.log(`   📊 Page Analysis: ${pageAnalysis.totalListContainers} list containers found`);
+    pageAnalysis.lists.forEach(list => {
+      console.log(`      List #${list.index}: listItems=${list.directListItems}, gridItems=${list.directGridItems}, pins=${list.pinsWithSlotIndex}, imgs=${list.imagesCount}`);
+    });
+    
+    // Extract from the FIRST div[role="list"] ONLY, using direct children
+    const extractionResult = await page.evaluate((maxImages) => {
       const urls = [];
       const seen = new Set();
       
-      // Target only the board grid area - look for role="list" container with role="listitem" children
+      // Find the FIRST role="list" container (the actual board grid)
       const boardList = document.querySelector('div[role="list"]');
+      
       if (!boardList) {
-        console.log('Board list not found, falling back to general search');
-        return urls;
+        return { 
+          urls: [], 
+          error: 'No board list container found', 
+          listItemCount: 0, 
+          debug: { method: 'none', reason: 'no-list-found' } 
+        };
       }
       
-      // Get all listitem elements within the board
-      const boardItems = boardList.querySelectorAll('div[role="listitem"]');
-      console.log(`Found ${boardItems.length} board items`);
+      // Get DIRECT children that are listitem or grid-item (not nested recommendations)
+      // Using :scope to ensure we only get direct children
+      let boardItems = boardList.querySelectorAll(':scope > div[role="listitem"]');
+      let method = 'direct-listitem';
       
+      if (boardItems.length === 0) {
+        boardItems = boardList.querySelectorAll(':scope > [data-grid-item="true"]');
+        method = 'direct-grid-item';
+      }
+      
+      const debugInfo = {
+        method: method,
+        directChildrenFound: boardItems.length,
+        allPinsOnPage: document.querySelectorAll('div[data-test-id="pin"]').length,
+        allPinsWithSlotIndex: document.querySelectorAll('div[data-test-id="pin"][data-test-pin-slot-index]').length
+      };
+      
+      console.log(`Board has ${boardItems.length} direct children (${method})`);
+      
+      if (boardItems.length === 0) {
+        return { 
+          urls: [], 
+          error: 'No direct board items found in first list', 
+          listItemCount: 0, 
+          debug: debugInfo 
+        };
+      }
+      
+      // Extract images from direct board items ONLY
       for (const item of boardItems) {
-        if (urls.length >= max) break;
+        if (urls.length >= maxImages) break;
         
-        // Find the pin image within this board item
+        // Find image within this board item
         const img = item.querySelector('img[src*="pinimg.com"]');
-        if (!img) continue;
+        if (!img || !img.src) continue;
         
         let src = img.src;
+        if (src.includes('/75x/') || src.includes('/50x/') || src.includes('/30x/')) continue;
         
-        // Skip tiny thumbnails and icons
-        if (src.includes('/75x/') || src.includes('/50x/') || src.includes('/30x/')) {
-          continue;
-        }
-        
-        // Get highest resolution version
-        // Pinterest URL pattern: /originals/, /736x/, /564x/, /474x/, /236x/
         const originalUrl = src
-          .replace(/\/\d+x\d*\//, '/originals/')
-          .replace(/\/236x\//, '/originals/')
-          .replace(/\/474x\//, '/originals/')
-          .replace(/\/564x\//, '/originals/')
-          .replace(/\/736x\//, '/originals/');
+          .replace(/\/\d+x\d*\//, '/736x/')
+          .replace(/\/236x\//, '/736x/')
+          .replace(/\/474x\//, '/736x/')
+          .replace(/\/564x\//, '/736x/');
         
-        // Dedupe
         if (seen.has(originalUrl)) continue;
         seen.add(originalUrl);
-        
         urls.push(originalUrl);
       }
       
-      return urls;
+      debugInfo.extractedUrls = urls.length;
+      return { urls, error: null, listItemCount: boardItems.length, debug: debugInfo };
     }, maxImages);
     
-    console.log(`   📷 Found ${imageUrls.length} unique image URLs`);
+    let imageUrls = extractionResult.urls;
+    console.log(`   📷 Found ${imageUrls.length} unique board image URLs from ${extractionResult.listItemCount} board items`);
     
-    // Download images
-    console.log('   💾 Downloading images...');
-    for (let i = 0; i < Math.min(imageUrls.length, maxImages); i++) {
-      const imageUrl = imageUrls[i];
-      const filename = `image_${String(i).padStart(3, '0')}.jpg`;
-      const savePath = path.join(boardDir, filename);
+    // Log debug info
+    if (extractionResult.debug) {
+      console.log(`   📊 Debug: method=${extractionResult.debug.method}, directChildren=${extractionResult.debug.directChildrenFound}, totalPinsOnPage=${extractionResult.debug.allPinsOnPage}`);
+    }
+    
+    // If no images found in the board, return error (NO FALLBACK to other page areas)
+    if (imageUrls.length === 0) {
+      console.log('   ⚠️ No images found in board!');
       
-      const success = await downloadImageFetch(imageUrl, savePath);
+      if (extractionResult.error) {
+        console.log(`   📊 Reason: ${extractionResult.error}`);
+      }
       
-      if (success) {
-        images.push({
+      // Check if it's a login wall issue
+      const isLoginWall = await page.evaluate(() => {
+        return window.location.href.includes('/login') || 
+               document.querySelector('[data-test-id="login-button"]') !== null;
+      });
+      
+      if (isLoginWall) {
+        throw new Error('Pinterest is requiring login. Try a public board URL.');
+      }
+      
+      // Return empty result with clear message
+      throw new Error('No images found in board. The board may be empty or the page structure has changed.');
+    }
+    
+    // If more than maxImages, randomize and take maxImages
+    if (imageUrls.length > maxImages) {
+      console.log(`   🎲 Randomizing ${imageUrls.length} URLs and selecting ${maxImages}...`);
+      imageUrls = shuffleArray(imageUrls).slice(0, maxImages);
+    }
+    
+    // Download images in parallel for speed (in-memory)
+    console.log(`   💾 Downloading ${Math.min(imageUrls.length, maxImages)} images...`);
+    
+    const downloadPromises = imageUrls.slice(0, maxImages).map(async (imageUrl, i) => {
+      const buffer = await downloadImageToBuffer(imageUrl);
+      
+      if (buffer) {
+        const filename = `image_${String(i).padStart(3, '0')}.jpg`;
+        
+        // For local development, also save to disk
+        if (!isVercel()) {
+          const savePath = path.join(boardDir, filename);
+          fs.writeFileSync(savePath, buffer);
+        }
+        
+        return {
           index: i + 1,
           filename: filename,
-          path: path.join('pinterest_downloads', boardName, filename),
+          buffer: buffer,  // In-memory buffer for Vercel
           url: imageUrl,
+          path: path.join('pinterest_downloads', boardName, filename),
           localUrl: `/pinterest_downloads/${boardName}/${filename}`,
-        });
-        process.stdout.write(`\r   Downloaded: ${images.length}/${Math.min(imageUrls.length, maxImages)}`);
+        };
       }
-    }
-    console.log(); // New line after progress
+      return null;
+    });
     
-    console.log(`   ✅ Successfully downloaded ${images.length} images to ${boardDir}`);
+    const results = await Promise.all(downloadPromises);
+    const validImages = results.filter(img => img !== null);
+    
+    console.log(`   ✅ Successfully downloaded ${validImages.length} images`);
     
     return {
       success: true,
       board_name: boardName,
       board_dir: boardDir,
-      total_images: images.length,
-      images: images,
+      total_images: validImages.length,
+      images: validImages,
     };
     
   } catch (error) {
@@ -207,6 +354,8 @@ function isPinterestUrl(url) {
  * Clean up board directory
  */
 function cleanupBoard(boardName) {
+  if (isVercel()) return; // Skip on Vercel (no filesystem)
+  
   const boardDir = path.join(DOWNLOAD_DIR, boardName);
   if (fs.existsSync(boardDir)) {
     fs.rmSync(boardDir, { recursive: true, force: true });
@@ -219,5 +368,6 @@ module.exports = {
   extractBoardName,
   isPinterestUrl,
   cleanupBoard,
+  cleanupExistingBoard,
   DOWNLOAD_DIR,
 };

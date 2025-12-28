@@ -1,11 +1,19 @@
 /**
  * Image Grid Service for MoodScout
  * Creates dynamic image grids from Pinterest board images using Sharp
+ * Supports in-memory processing for Vercel deployment
  */
 
 const sharp = require('sharp');
 const fs = require('fs');
 const path = require('path');
+
+/**
+ * Check if running on Vercel
+ */
+function isVercel() {
+  return process.env.VERCEL === 'true' || process.env.AWS_LAMBDA_FUNCTION_NAME;
+}
 
 /**
  * Calculate optimal grid dimensions for a given number of images
@@ -26,7 +34,7 @@ function calculateGridDimensions(imageCount) {
 }
 
 /**
- * Create a grid image from multiple images
+ * Create a grid image from multiple images (file paths)
  * @param {string[]} imagePaths - Array of paths to images
  * @param {string} outputPath - Path to save the combined grid image
  * @param {Object} options - Optional configuration
@@ -138,6 +146,112 @@ async function createImageGrid(imagePaths, outputPath, options = {}) {
 }
 
 /**
+ * Create a grid image from image buffers (In-Memory for Vercel)
+ * @param {Buffer[]} imageBuffers - Array of image buffers
+ * @param {Object} options - Optional configuration
+ * @returns {Promise<Buffer>} Combined grid image as buffer
+ */
+async function createImageGridFromBuffers(imageBuffers, options = {}) {
+  const {
+    cellWidth = 300,
+    cellHeight = 300,
+    padding = 5,
+    backgroundColor = { r: 255, g: 255, b: 255, alpha: 1 }
+  } = options;
+
+  // Filter out null/undefined buffers
+  const validBuffers = imageBuffers.filter(b => b && Buffer.isBuffer(b));
+
+  if (validBuffers.length === 0) {
+    throw new Error('No valid image buffers found');
+  }
+
+  console.log(`📐 Creating in-memory grid from ${validBuffers.length} buffers...`);
+
+  // If only 1 image, just resize and return it
+  if (validBuffers.length === 1) {
+    console.log('   Single image - resizing only');
+    const resizedBuffer = await sharp(validBuffers[0])
+      .resize(cellWidth * 2, cellHeight * 2, { fit: 'cover' })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+    
+    return {
+      success: true,
+      gridBuffer: resizedBuffer,
+      dimensions: { cols: 1, rows: 1 },
+      imageCount: 1
+    };
+  }
+
+  // Calculate grid dimensions
+  const { cols, rows } = calculateGridDimensions(validBuffers.length);
+  
+  // Calculate total dimensions
+  const totalWidth = (cellWidth * cols) + (padding * (cols + 1));
+  const totalHeight = (cellHeight * rows) + (padding * (rows + 1));
+
+  console.log(`   Grid: ${cols}x${rows} (${totalWidth}x${totalHeight}px)`);
+
+  // Prepare composite array
+  const composites = [];
+
+  for (let i = 0; i < validBuffers.length; i++) {
+    const imageBuffer = validBuffers[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    
+    const x = padding + (col * (cellWidth + padding));
+    const y = padding + (row * (cellHeight + padding));
+
+    try {
+      // Resize each image to fit the cell
+      const resizedBuffer = await sharp(imageBuffer)
+        .resize(cellWidth, cellHeight, { 
+          fit: 'cover',
+          position: 'center'
+        })
+        .toBuffer();
+
+      composites.push({
+        input: resizedBuffer,
+        left: x,
+        top: y
+      });
+    } catch (err) {
+      console.warn(`   ⚠️ Could not process buffer ${i + 1}: ${err.message}`);
+    }
+  }
+
+  if (composites.length === 0) {
+    throw new Error('Failed to process any image buffers');
+  }
+
+  // Create the grid in memory
+  const gridBuffer = await sharp({
+    create: {
+      width: totalWidth,
+      height: totalHeight,
+      channels: 4,
+      background: backgroundColor
+    }
+  })
+    .composite(composites)
+    .jpeg({ quality: 85 })
+    .toBuffer();
+
+  console.log(`   ✅ Grid created in memory (${gridBuffer.length} bytes)`);
+
+  return {
+    success: true,
+    gridBuffer: gridBuffer,
+    dimensions: { cols, rows },
+    imageCount: composites.length,
+    totalSize: { width: totalWidth, height: totalHeight }
+  };
+}
+
+/**
  * Create a grid from images in a directory
  * @param {string} imageDir - Directory containing images
  * @param {string} outputPath - Path to save the combined grid image
@@ -195,7 +309,10 @@ function getImagesFromDirectory(imageDir, maxImages = 16) {
 
 module.exports = {
   createImageGrid,
+  createImageGridFromBuffers,
   createGridFromDirectory,
   calculateGridDimensions,
-  getImagesFromDirectory
+  getImagesFromDirectory,
+  isVercel,
 };
+
