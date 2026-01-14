@@ -2,13 +2,14 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const { Client } = require('pg');
-const fetch = require('node-fetch');
+const path = require('path');
+const fs = require('fs');
 require('dotenv').config();
 
-<<<<<<< Updated upstream
-=======
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
+// Import custom services - Node.js only (no Python dependency)
+const { analyzeImageWithGemini, analyzeImageBufferWithGemini } = require('./services/gemini-service');
 const { createGridFromDirectory, createImageGridFromBuffers, isVercel } = require('./services/image-grid-service');
 const { scoreAndRankProducts, calculateProductScore } = require('./services/scoring-service');
 const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
@@ -43,13 +44,16 @@ const NO_IMAGE_PLACEHOLDER = 'https://www.freeiconspng.com/uploads/no-image-icon
 
 const { getBrowser, closeBrowser } = require('./services/puppeteer-service');
 
->>>>>>> Stashed changes
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors());
-app.use(bodyParser.json());
+app.use(bodyParser.json({ limit: '50mb' }));
+app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
+
+// Serve static files from pinterest_downloads directory
+app.use('/pinterest_downloads', express.static('pinterest_downloads'));
 
 // Create a new database client for each request (better for serverless)
 const getClient = async () => {
@@ -77,11 +81,18 @@ const testConnection = async () => {
   }
 };
 
-// API Routes
+// ============================================================================
+// SSE HELPER FUNCTIONS
+// ============================================================================
 
-<<<<<<< Updated upstream
-// POST - Add waitlister (FIXED FOR SERVERLESS)
-=======
+/**
+ * Send SSE event to client
+ */
+function sendSSE(res, event, data) {
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
 /**
  * Send SSE event to client
  */
@@ -394,7 +405,7 @@ app.get('/api/search/stream', async (req, res) => {
       // ============================================================================
       // eBay API Search (New Implementation)
       // ============================================================================
-      // Step 3: Search eBay with combined keywords
+      // Step 3: Search eBay with ALL content keywords (no limit)
       const searchKeywords = [...(analysis.contents || [])];
       const contentsCount = searchKeywords.length;
       
@@ -413,11 +424,11 @@ app.get('/api/search/stream', async (req, res) => {
         });
         sendProgress(res, 'products', 47, `Searching eBay with ${contentsCount} keywords...`);
         
-        console.log(`\n🛍️ Searching eBay with ${contentsCount} keywords`);
+        console.log(`\n🛍️ Searching eBay with ALL ${contentsCount} keywords (no limit)`);
         
-        // Search eBay with keywords
+        // Search eBay with ALL keywords - 4 products per keyword
         sendProgress(res, 'products', 50, 'Launching eBay search...');
-        const ebayResult = await searchEbayWithKeywords(searchKeywords, 12);
+        const ebayResult = await searchEbayWithKeywords(searchKeywords, 4); // 4 products per keyword
         let products = ebayResult.products || [];
         sendProgress(res, 'products', 65, `Found ${products.length} products on eBay`);
         
@@ -470,6 +481,7 @@ app.get('/api/search/stream', async (req, res) => {
               seller: p.seller,
               search_query: p.search_query,
               description: p.description || '',
+              categories: p.categories || [], // Include categories for filtering
               match_score: null,
               score_breakdown: null
             })),
@@ -817,16 +829,12 @@ app.post('/api/product/relevance', async (req, res) => {
 // ============================================================================
 
 // POST - Add waitlister
->>>>>>> Stashed changes
 app.post('/api/waitlist', async (req, res) => {
   await testConnection();
   
   const { name, email, phone, categories, category, reason } = req.body;
-
-  // Handle both single category (backward compatibility) and multiple categories
   const finalCategories = categories || (category ? [category] : []);
 
-  // Validation
   if (!name || !email || !phone || !reason) {
     return res.status(400).json({ 
       success: false, 
@@ -834,7 +842,6 @@ app.post('/api/waitlist', async (req, res) => {
     });
   }
 
-  // Validate categories
   if (!finalCategories || !Array.isArray(finalCategories) || finalCategories.length === 0) {
     return res.status(400).json({ 
       success: false, 
@@ -845,16 +852,10 @@ app.post('/api/waitlist', async (req, res) => {
   let client;
   
   try {
-    // Create new client connection
     client = await getClient();
     
-    console.log('📊 Processing waitlist submission for:', email);
-
-    // Check if email already exists
     const checkQuery = 'SELECT * FROM waitlisters WHERE email = $1';
     const checkResult = await client.query(checkQuery, [email]);
-
-    console.log('🔍 Duplicate check - found:', checkResult.rowCount, 'existing records');
 
     if (checkResult.rows.length > 0) {
       await client.end();
@@ -864,31 +865,16 @@ app.post('/api/waitlist', async (req, res) => {
       });
     }
 
-    // Insert new waitlister - store categories as JSON in the category column
     const insertQuery = `
       INSERT INTO waitlisters (name, email, phone, category, reason, created_at)
       VALUES ($1, $2, $3, $4, $5, NOW())
       RETURNING *
     `;
     
-    console.log('💾 Inserting new waitlister:', { name, email, categories: finalCategories });
-    
     const result = await client.query(insertQuery, [
-      name, 
-      email, 
-      phone, 
-      JSON.stringify(finalCategories), // Store as JSON array in category column
-      reason
+      name, email, phone, JSON.stringify(finalCategories), reason
     ]);
-
-    console.log('✅ Successfully inserted! ID:', result.rows[0].id);
     
-    // Verify the insert immediately
-    const verifyQuery = 'SELECT COUNT(*) as total FROM waitlisters';
-    const verifyResult = await client.query(verifyQuery);
-    console.log('📈 Total waitlisters in database:', verifyResult.rows[0].total);
-    
-    // Close connection
     await client.end();
 
     res.status(201).json({ 
@@ -906,15 +892,8 @@ app.post('/api/waitlist', async (req, res) => {
     });
 
   } catch (error) {
-    if (client) {
-      try {
-        await client.end();
-      } catch (endError) {
-        console.error('Error closing client:', endError.message);
-      }
-    }
+    if (client) await client.end();
     console.error('❌ Database error:', error.message);
-    console.error('Full error stack:', error.stack);
     res.status(500).json({ 
       success: false, 
       message: 'Server error. Please try again.',
@@ -923,18 +902,14 @@ app.post('/api/waitlist', async (req, res) => {
   }
 });
 
-// GET - Retrieve all waitlisters (for admin)
+// GET - Retrieve all waitlisters
 app.get('/api/waitlist', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
-    const result = await client.query(
-      'SELECT * FROM waitlisters ORDER BY created_at DESC'
-    );
+    const result = await client.query('SELECT * FROM waitlisters ORDER BY created_at DESC');
     
     const waitlisters = result.rows.map(row => ({
       ...row,
@@ -950,25 +925,18 @@ app.get('/api/waitlist', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 // GET - Get waitlist count
 app.get('/api/waitlist/count', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
     const result = await client.query('SELECT COUNT(*) FROM waitlisters');
-    
     await client.end();
     
     res.status(200).json({ 
@@ -977,71 +945,26 @@ app.get('/api/waitlist/count', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
-  }
-});
-
-// GET - Get category statistics
-app.get('/api/waitlist/categories/stats', async (req, res) => {
-  await testConnection();
-  
-  let client;
-  
-  try {
-    client = await getClient();
-    
-    const result = await client.query(`
-      SELECT 
-        jsonb_array_elements_text(category) as category,
-        COUNT(*) as count
-      FROM waitlisters 
-      WHERE category IS NOT NULL
-      GROUP BY category
-      ORDER BY count DESC
-    `);
-    
-    await client.end();
-    
-    res.status(200).json({ 
-      success: true, 
-      data: result.rows
-    });
-  } catch (error) {
-    if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
 // DELETE - Remove from waitlist
 app.delete('/api/waitlist/:email', async (req, res) => {
   await testConnection();
-  
   const { email } = req.params;
   let client;
 
   try {
     client = await getClient();
-    
     const result = await client.query(
       'DELETE FROM waitlisters WHERE email = $1 RETURNING *',
       [email]
     );
-
     await client.end();
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Email not found' 
-      });
+      return res.status(404).json({ success: false, message: 'Email not found' });
     }
 
     res.status(200).json({ 
@@ -1051,109 +974,139 @@ app.delete('/api/waitlist/:email', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error' 
-    });
+    res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
-// Etsy Search Endpoint
-app.get('/api/etsy/search', async (req, res) => {
-  const { q, limit = 12 } = req.query;
+// ============================================================================
+// LEGACY ENDPOINTS (For backward compatibility)
+// ============================================================================
 
-  if (!q) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Search query is required' 
-    });
+// Unified search - redirects to appropriate handler
+app.post('/api/unified-search', async (req, res) => {
+  const { query } = req.body;
+  console.log('🔄 Legacy unified-search called');
+  
+  // For legacy support, make a non-streaming response
+  if (!query || !query.trim()) {
+    return res.status(400).json({ success: false, message: 'Search query cannot be empty' });
   }
-
+  
   try {
-    console.log(`🔍 Searching Etsy for: "${q}"`);
+    const isPinterest = isPinterestUrl(query);
     
-    const etsyApiKey = process.env.ETSY_API_KEY;
-    
-    if (!etsyApiKey) {
-      console.error('❌ Etsy API key not configured');
-      return res.status(500).json({ 
-        success: false, 
-        message: 'Etsy API not configured' 
+    if (isPinterest) {
+      // Pinterest flow
+      const scrapeResult = await scrapePinterestBoard(query, 16);
+      
+      if (!scrapeResult.success) {
+        return res.status(500).json({ success: false, message: 'Failed to scrape Pinterest' });
+      }
+      
+      // Create grid and analyze
+      const gridOutputPath = path.join(scrapeResult.board_dir, 'combined_grid.jpg');
+      const gridResult = await createGridFromDirectory(scrapeResult.board_dir, gridOutputPath, 16);
+      const analysis = await analyzeImageWithGemini(gridResult.gridPath);
+      
+      // ============================================================================
+      // ZART SEARCH - COMMENTED OUT (Replaced with eBay)
+      // ============================================================================
+      /*
+      // Search ZART
+      const combinedQuery = [...(analysis.contents || [])].slice(0, 5).join(' ');
+      const products = await searchZart(combinedQuery, 6);
+      const scoredProducts = scoreAndRankProducts(products.map(p => ({ ...p, search_query: combinedQuery })), analysis);
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'pinterest',
+        board_name: scrapeResult.board_name,
+        total_images: scrapeResult.total_images,
+        analysis,
+        board_images: scrapeResult.images,
+        products: scoredProducts,
+        total_products: scoredProducts.length
+      });
+      */
+      
+      // eBay Search (New Implementation)
+      const combinedQuery = [...(analysis.contents || [])].join(' ');
+      const ebayResult = await searchEbayWithKeywords(analysis.contents || [], 4); // 4 per keyword, no limit
+      const products = ebayResult.products || [];
+      const scoredProducts = scoreAndRankProducts(products.map(p => ({ ...p, search_query: p.search_query || combinedQuery })), analysis);
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'pinterest',
+        board_name: scrapeResult.board_name,
+        total_images: scrapeResult.total_images,
+        analysis,
+        board_images: scrapeResult.images,
+        products: scoredProducts,
+        total_products: scoredProducts.length,
+        ebay_widget: generateEbayWidgetEmbed(scoredProducts)
+      });
+      
+    } else {
+      // ============================================================================
+      // ZART KEYWORD SEARCH - COMMENTED OUT (Replaced with eBay)
+      // ============================================================================
+      /*
+      // Keyword search
+      const products = await searchZart(query, 6);
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'keyword',
+        products: products.map((p, i) => ({
+          ...p,
+          search_query: query,
+          match_score: 100 - (i * 5),
+          score_breakdown: { content: 100 - (i * 5), color: 0, category: 0, theme: 0 }
+        })),
+        total_products: products.length
+      });
+      */
+      
+      // eBay Keyword Search (New Implementation)
+      const ebayResult = await searchEbay(query, 12);
+      const products = ebayResult.products || [];
+      
+      return res.status(200).json({
+        success: true,
+        searchType: 'keyword',
+        products: products.map((p, i) => ({
+          ...p,
+          search_query: query,
+          match_score: 100 - (i * 5),
+          score_breakdown: { content: 100 - (i * 5), color: 0, category: 0, theme: 0 }
+        })),
+        total_products: products.length,
+        ebay_widget: generateEbayWidgetEmbed(products)
       });
     }
-
-    const apiUrl = `https://openapi.etsy.com/v3/application/listings/active?keywords=${encodeURIComponent(q)}&limit=${limit}`;
     
-    const response = await fetch(apiUrl, {
-      method: 'GET',
-      headers: {
-        'x-api-key': etsyApiKey,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('❌ Etsy API error:', errorText);
-      return res.status(response.status).json({ 
-        success: false, 
-        message: 'Etsy API request failed',
-        error: errorText
-      });
-    }
-
-    const data = await response.json();
-    
-    const results = data.results.map(listing => ({
-      id: listing.listing_id,
-      title: listing.title,
-      price: listing.price ? `$${(listing.price.amount / listing.price.divisor).toFixed(2)}` : 'N/A',
-      image: listing.images && listing.images.length > 0 
-        ? listing.images[0].url_570xN 
-        : 'https://via.placeholder.com/570x570?text=No+Image',
-      url: listing.url,
-      shop: listing.shop_name || 'Unknown Shop',
-    }));
-
-    console.log(`✅ Found ${results.length} products`);
-
-    res.status(200).json({ 
-      success: true, 
-      count: results.length,
-      results: results
-    });
-
   } catch (error) {
-    console.error('❌ Etsy search error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error during Etsy search',
-      error: error.message
-    });
+    console.error('❌ Error:', error.message);
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin endpoint - View all waitlisters with database info
+// ============================================================================
+// ADMIN & DEBUG ENDPOINTS
+// ============================================================================
+
 app.get('/api/admin/waitlisters', async (req, res) => {
   await testConnection();
-  
   let client;
   
   try {
     client = await getClient();
-    
-    // Get total count
     const countResult = await client.query('SELECT COUNT(*) as total FROM waitlisters');
-    
-    // Get all data with database info
     const dataResult = await client.query(`
-      SELECT 
-        id, name, email, phone, category, reason, 
-        created_at,
-        current_database() as database_name
-      FROM waitlisters 
-      ORDER BY created_at DESC
+      SELECT id, name, email, phone, category, reason, created_at,
+             current_database() as database_name
+      FROM waitlisters ORDER BY created_at DESC
     `);
     
     const waitlisters = dataResult.rows.map(row => ({
@@ -1171,53 +1124,31 @@ app.get('/api/admin/waitlisters', async (req, res) => {
     });
   } catch (error) {
     if (client) await client.end();
-    console.error('❌ Database error:', error.message);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Server error',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Debug endpoint - Show connection info
 app.get('/api/debug/connection', async (req, res) => {
   let client;
   
   try {
     client = await getClient();
-    
     const result = await client.query(`
-      SELECT 
-        current_database() as database_name,
-        current_user as user_name,
-        inet_server_addr() as server_ip,
-        version() as postgres_version,
-        (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
+      SELECT current_database() as database_name,
+             current_user as user_name,
+             version() as postgres_version,
+             (SELECT COUNT(*) FROM waitlisters) as waitlisters_count
     `);
-    
     await client.end();
-    
-    const connectionString = process.env.DB_CONNECTION_STRING;
-    const maskedConnection = connectionString 
-      ? connectionString.replace(/:[^:@]+@/, ':****@') 
-      : 'Not set';
     
     res.status(200).json({
       success: true,
-      connection_string: maskedConnection,
       database_info: result.rows[0],
       timestamp: new Date().toISOString()
     });
   } catch (error) {
     if (client) await client.end();
-    res.status(500).json({
-      success: false,
-      error: error.message,
-      connection_string: process.env.DB_CONNECTION_STRING 
-        ? process.env.DB_CONNECTION_STRING.replace(/:[^:@]+@/, ':****@')
-        : 'Not set'
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -1225,7 +1156,7 @@ app.get('/api/debug/connection', async (req, res) => {
 app.get('/health', (req, res) => {
   res.status(200).json({ 
     status: 'OK', 
-    message: 'Server is running',
+    message: 'Server is running (Node.js only - no Python dependency)',
     timestamp: new Date().toISOString()
   });
 });
@@ -1234,15 +1165,31 @@ app.get('/health', (req, res) => {
 app.get('/', (req, res) => {
   res.status(200).json({ 
     message: 'MoodScout API',
-    version: '1.0.0',
+    version: '4.0.0',
+    note: 'Now using eBay Browse API for product search (ZART scraper commented out)',
+    ebay_mode: process.env.EBAY_SANDBOX === 'true' ? 'Sandbox' : 'Production',
     endpoints: {
       health: '/health',
+      searchStream: '/api/search/stream?query=...',
+      unifiedSearch: '/api/unified-search',
       waitlist: '/api/waitlist',
       waitlistCount: '/api/waitlist/count',
       adminView: '/api/admin/waitlisters',
       debug: '/api/debug/connection'
     }
   });
+});
+
+// Cleanup on exit
+process.on('SIGINT', async () => {
+  console.log('\n🔒 Shutting down...');
+  await closeBrowser();
+  process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+  await closeBrowser();
+  process.exit(0);
 });
 
 // Export for Vercel serverless
@@ -1252,5 +1199,6 @@ module.exports = app;
 if (process.env.NODE_ENV !== 'production') {
   app.listen(PORT, () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`);
+    console.log('📌 Node.js only - no Python dependency required');
   });
 }

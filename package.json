@@ -1,7 +1,7 @@
 {
   "name": "moodscout-backend",
-  "version": "1.0.0",
-  "description": "Backend for MoodScout waitlist",
+  "version": "2.0.0",
+  "description": "Backend for MoodScout - Pinterest to Zart product matching",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -11,11 +11,15 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@sparticuz/chromium": "^143.0.0",
     "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
     "express": "^4.18.2",
     "node-fetch": "^2.7.0",
-    "dotenv": "^16.3.1",
-    "pg": "^8.11.3"
+    "pg": "^8.11.3",
+    "puppeteer": "^24.34.0",
+    "puppeteer-core": "^24.34.0",
+    "sharp": "^0.33.5"
   },
   "devDependencies": {
     "nodemon": "^3.0.1"
