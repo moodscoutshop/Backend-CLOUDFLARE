@@ -3,6 +3,7 @@
  * Node.js implementation using Puppeteer
  * Extracts proper product names, descriptions, prices, and images
  * Includes multi-search fallback for better results
+ * Optimized with parallel search and description fetching
  */
 
 const { createPage, closePage } = require('./puppeteer-service');
@@ -12,6 +13,10 @@ const ZART_SEARCH_URL = 'https://www.shopzart.com/search';
 
 // Placeholder image for products without images
 const NO_IMAGE_PLACEHOLDER = 'https://www.freeiconspng.com/uploads/no-image-icon-6.png';
+
+// Default concurrency limit for parallel operations (matches Pinterest scraper behavior - unlimited)
+// Set to 0 or Infinity for unlimited, or a number to limit concurrent operations
+const DEFAULT_CONCURRENCY = 0; // 0 = unlimited (like Pinterest scraper)
 
 /**
  * Normalize product URL by removing query parameters for duplicate detection
@@ -29,30 +34,35 @@ function normalizeProductUrl(url) {
 }
 
 /**
- * Check if a product is a duplicate based on normalized URL or name
+ * Check if a product is a duplicate based on normalized URL only
  * @param {Object} product - Product to check
  * @param {Set} seenUrls - Set of normalized URLs already seen
- * @param {Set} seenNames - Set of product names already seen
  * @returns {boolean} True if duplicate
  */
-function isDuplicateProduct(product, seenUrls, seenNames) {
+function isDuplicateProduct(product, seenUrls) {
   const normalizedUrl = normalizeProductUrl(product.url);
-  const normalizedName = product.name?.toLowerCase().trim();
-  
-  return seenUrls.has(normalizedUrl) || seenNames.has(normalizedName);
+  return seenUrls.has(normalizedUrl);
 }
 
 /**
- * Add product to seen sets for duplicate tracking
+ * Add product to seen set for duplicate tracking
  * @param {Object} product - Product to track
  * @param {Set} seenUrls - Set of normalized URLs
- * @param {Set} seenNames - Set of product names
  */
-function trackProduct(product, seenUrls, seenNames) {
+function trackProduct(product, seenUrls) {
   seenUrls.add(normalizeProductUrl(product.url));
-  if (product.name) {
-    seenNames.add(product.name.toLowerCase().trim());
-  }
+}
+
+/**
+ * Count total words across all keywords
+ * @param {string[]} keywords - Array of keywords (each may contain multiple words)
+ * @returns {number} Total word count
+ */
+function countTotalWords(keywords) {
+  return keywords.reduce((total, keyword) => {
+    const words = keyword.trim().split(/\s+/).filter(w => w.length > 0);
+    return total + words.length;
+  }, 0);
 }
 
 /**
@@ -75,18 +85,37 @@ async function searchZart(query, maxProducts = 6) {
     const searchUrl = `${ZART_SEARCH_URL}?q=${encodeURIComponent(query)}&options%5Bprefix%5D=last`;
     console.log(`   🔗 URL: ${searchUrl}`);
     
-    // Navigate to search page
-    await page.goto(searchUrl, { 
-      waitUntil: 'networkidle2',
-      timeout: 30000 
-    });
+    // Navigate to search page with retry logic
+    const maxRetries = 2;
+    let lastError;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        await page.goto(searchUrl, { 
+          waitUntil: 'networkidle2',
+          timeout: 60000  // Increased to 60 seconds for slow connections
+        });
+        lastError = null;
+        break; // Success, exit retry loop
+      } catch (navError) {
+        lastError = navError;
+        console.log(`   ⚠️ Navigation attempt ${attempt}/${maxRetries} failed: ${navError.message}`);
+        if (attempt < maxRetries) {
+          console.log(`   🔄 Retrying in 2 seconds...`);
+          await new Promise(r => setTimeout(r, 2000));
+        }
+      }
+    }
+    
+    if (lastError) {
+      throw lastError; // All retries failed
+    }
     
     // Wait for products to load
-    await page.waitForSelector('.card-wrapper, .product-card, [class*="product"]', { timeout: 10000 })
+    await page.waitForSelector('.card-wrapper, .product-card, [class*="product"]', { timeout: 15000 })
       .catch(() => console.log('   ⚠️ Product selector timeout, checking page content...'));
     
-    // Additional wait for Shopify to render
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    // Short wait for Shopify to render
+    await new Promise(resolve => setTimeout(resolve, 1000));
     
     // Extract products from the page
     console.log('   🔍 Extracting product data...');
@@ -319,10 +348,10 @@ async function getProductDetails(productUrl) {
   
   try {
     page = await createPage();
-    await page.goto(productUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.goto(productUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     
     // Wait for content to load
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise(resolve => setTimeout(resolve, 800));
     
     const details = await page.evaluate(() => {
       // Extract full description - use the specific ZART element
@@ -354,9 +383,10 @@ async function getProductDetails(productUrl) {
         }
       }
       
-      // Limit description length
-      if (description.length > 500) {
-        description = description.substring(0, 500) + '...';
+      // Keep full description for scoring (up to 2000 chars)
+      // Will be trimmed separately for display
+      if (description.length > 2000) {
+        description = description.substring(0, 2000) + '...';
       }
       
       // Extract main product image
@@ -443,7 +473,6 @@ async function searchZartBatched(keywords) {
   
   const allProducts = [];
   const seenUrls = new Set();  // Tracks normalized URLs across batches (not within)
-  const seenNames = new Set(); // Tracks product names across batches (not within)
   
   // Create batches of up to 4 keywords each, with smaller remainder batch FIRST
   // This optimizes fetching: smaller batch first = less buffer needed for later batches
@@ -484,7 +513,7 @@ async function searchZartBatched(keywords) {
       if (addedFromBatch >= batchLength) break; // Only store up to batchLength products
       
       // Check for duplicates only against products from PREVIOUS batches
-      if (!isDuplicateProduct(product, seenUrls, seenNames)) {
+      if (!isDuplicateProduct(product, seenUrls)) {
         allProducts.push({
           ...product,
           search_query: batchQuery,
@@ -498,7 +527,7 @@ async function searchZartBatched(keywords) {
     
     // Track all products from this batch AFTER processing (for next batch comparison)
     for (const product of batchProducts) {
-      trackProduct(product, seenUrls, seenNames);
+      trackProduct(product, seenUrls);
     }
     
     // Update cumulative count for next batch's buffer calculation
@@ -523,22 +552,24 @@ async function searchZartBatched(keywords) {
  */
 async function searchZartCombined(keywords, minProducts = 4) {
   const productCount = Math.max(keywords.length, minProducts);
+  const totalWords = countTotalWords(keywords);
   
   console.log(`\n🔍 ZART Search Strategy:`);
   console.log(`   Keywords (${keywords.length}): ${keywords.join(', ')}`);
+  console.log(`   Total words: ${totalWords}`);
   console.log(`   Target products: ${productCount}`);
   
   let products = [];
   
-  // FIRST: Check keywords length to decide strategy (no search call before this check)
-  // If more than 5 keywords, go directly to batched search for better variety
-  if (keywords.length > 5) {
-    console.log(`\n📋 Keywords > 5: Using batched multi-search strategy directly`);
+  // Check total word count to decide strategy
+  // If more than 10 words, go to batched search for better variety
+  if (totalWords > 10) {
+    console.log(`\n📋 Words > 10: Using batched multi-search strategy directly`);
     products = await searchZartBatched(keywords);
   } else {
-    // For 5 or fewer keywords, use combined search
+    // For 10 or fewer words, use combined search
     const combinedQuery = keywords.join(' ');
-    console.log(`\n🔗 Keywords ≤ 5: Using combined search`);
+    console.log(`\n🔗 Words ≤ 10: Using combined search`);
     
     products = await searchZart(combinedQuery, productCount);
     
@@ -549,11 +580,10 @@ async function searchZartCombined(keywords, minProducts = 4) {
   // Final deduplication pass to ensure no duplicates in final output
   const finalProducts = [];
   const finalSeenUrls = new Set();
-  const finalSeenNames = new Set();
   
   for (const product of products) {
-    if (!isDuplicateProduct(product, finalSeenUrls, finalSeenNames)) {
-      trackProduct(product, finalSeenUrls, finalSeenNames);
+    if (!isDuplicateProduct(product, finalSeenUrls)) {
+      trackProduct(product, finalSeenUrls);
       finalProducts.push(product);
     } else {
       console.log(`   🔄 Final dedup removed: ${product.name?.substring(0, 40)}...`);
@@ -564,14 +594,285 @@ async function searchZartCombined(keywords, minProducts = 4) {
   return finalProducts;
 }
 
+/**
+ * Helper to run tasks with optional concurrency limit
+ * @param {Array} items - Items to process
+ * @param {Function} processor - Async function to process each item
+ * @param {number} concurrency - Max concurrent operations (0 = unlimited)
+ * @returns {Promise<Array>} Results array
+ */
+async function runWithConcurrency(items, processor, concurrency = DEFAULT_CONCURRENCY) {
+  if (concurrency <= 0 || concurrency >= items.length) {
+    // Unlimited: run all in parallel
+    return Promise.all(items.map((item, index) => processor(item, index)));
+  }
+  
+  // Limited concurrency
+  const results = new Array(items.length);
+  let currentIndex = 0;
+  
+  async function runNext() {
+    while (currentIndex < items.length) {
+      const index = currentIndex++;
+      results[index] = await processor(items[index], index);
+    }
+  }
+  
+  // Start 'concurrency' number of workers
+  const workers = [];
+  for (let i = 0; i < Math.min(concurrency, items.length); i++) {
+    workers.push(runNext());
+  }
+  
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Pre-calculate batch parameters for parallel search
+ * @param {string[]} keywords - Array of keywords
+ * @returns {Object} Batch configuration with queries and fetch counts
+ */
+function calculateBatchParams(keywords) {
+  const batches = [];
+  const remainder = keywords.length % 4;
+  
+  // Smaller remainder batch first (optimization)
+  if (remainder > 0) {
+    batches.push({
+      keywords: keywords.slice(0, remainder),
+      query: keywords.slice(0, remainder).join(', '),
+      fetchCount: remainder // First batch doesn't need buffer
+    });
+  }
+  
+  // Full batches of 4
+  let previousTotal = remainder;
+  for (let i = remainder; i < keywords.length; i += 4) {
+    const batchKeywords = keywords.slice(i, i + 4);
+    batches.push({
+      keywords: batchKeywords,
+      query: batchKeywords.join(', '),
+      fetchCount: batchKeywords.length + previousTotal // Add buffer for duplicates
+    });
+    previousTotal += batchKeywords.length;
+  }
+  
+  return {
+    batches,
+    totalBatches: batches.length,
+    totalKeywords: keywords.length
+  };
+}
+
+/**
+ * Search ZART with PARALLEL batched keywords
+ * All batches are searched simultaneously, then results are combined and deduped
+ * @param {string[]} keywords - Array of keywords to search
+ * @returns {Promise<Array>} Array of unique products
+ */
+async function searchZartBatchedParallel(keywords) {
+  console.log(`\n🚀 PARALLEL Batched ZART search with ${keywords.length} keywords`);
+  
+  // Pre-calculate all batch parameters
+  const { batches, totalBatches } = calculateBatchParams(keywords);
+  
+  console.log(`   Created ${totalBatches} batches for parallel search:`);
+  batches.forEach((b, i) => {
+    console.log(`      Batch ${i + 1}: "${b.query}" (fetch ${b.fetchCount})`);
+  });
+  
+  // Execute ALL batch searches in PARALLEL
+  console.log(`\n   ⚡ Executing ${totalBatches} searches in parallel...`);
+  const startTime = Date.now();
+  
+  const batchResults = await Promise.all(
+    batches.map(async (batch, batchIndex) => {
+      console.log(`   🔍 [Batch ${batchIndex + 1}] Starting: "${batch.query}"`);
+      const products = await searchZart(batch.query, batch.fetchCount);
+      console.log(`   ✅ [Batch ${batchIndex + 1}] Got ${products.length} products`);
+      return {
+        batchIndex,
+        query: batch.query,
+        products: products.map(p => ({ ...p, search_query: batch.query }))
+      };
+    })
+  );
+  
+  const searchTime = ((Date.now() - startTime) / 1000).toFixed(2);
+  console.log(`   ⏱️ Parallel search completed in ${searchTime}s`);
+  
+  // Combine all results and remove duplicates
+  console.log(`\n   🔄 Combining and deduplicating results...`);
+  const allProducts = [];
+  const seenUrls = new Set();
+  
+  // Process batches in order to maintain some consistency
+  for (const result of batchResults.sort((a, b) => a.batchIndex - b.batchIndex)) {
+    for (const product of result.products) {
+      // Add ALL unique products (no per-batch limit anymore)
+      if (!isDuplicateProduct(product, seenUrls)) {
+        trackProduct(product, seenUrls);
+        allProducts.push(product);
+      } else {
+        console.log(`   ⏭️ Dedup removed: ${product.name?.substring(0, 40)}...`);
+      }
+    }
+  }
+  
+  console.log(`\n   📦 Total unique products: ${allProducts.length}`);
+  return allProducts;
+}
+
+/**
+ * Enrich a single product with description (for streaming)
+ * @param {Object} product - Product object
+ * @returns {Promise<Object>} Enriched product with description
+ */
+async function enrichSingleProduct(product) {
+  if (product.description && product.description.length >= 20) {
+    return {
+      ...product,
+      image: product.image || NO_IMAGE_PLACEHOLDER,
+      _enriched: false // Already had description
+    };
+  }
+  
+  const details = await getProductDetails(product.url);
+  return {
+    ...product,
+    description: details.description || product.description || '',
+    image: product.image || details.mainImage || NO_IMAGE_PLACEHOLDER,
+    _enriched: true // Newly enriched
+  };
+}
+
+/**
+ * Enrich products with descriptions in PARALLEL with optional concurrency limit
+ * @param {Array} products - Array of product objects
+ * @param {number} concurrency - Max concurrent fetches (0 = unlimited, default)
+ * @returns {Promise<Array>} Products with enriched descriptions
+ */
+async function enrichProductsWithDescriptionsParallel(products, concurrency = DEFAULT_CONCURRENCY) {
+  console.log(`\n📝 Enriching ${products.length} products in PARALLEL (concurrency: ${concurrency || 'unlimited'})...`);
+  
+  const startTime = Date.now();
+  
+  const enrichedProducts = await runWithConcurrency(
+    products,
+    async (product, index) => {
+      console.log(`   [${index + 1}/${products.length}] Enriching: ${product.name?.substring(0, 35)}...`);
+      return enrichSingleProduct(product);
+    },
+    concurrency
+  );
+  
+  const enrichTime = ((Date.now() - startTime) / 1000).toFixed(2);
+  const enrichedCount = enrichedProducts.filter(p => p._enriched).length;
+  console.log(`   ⏱️ Enrichment completed in ${enrichTime}s (${enrichedCount} fetched, ${products.length - enrichedCount} cached)`);
+  
+  // Clean up internal _enriched flag
+  return enrichedProducts.map(p => {
+    const { _enriched, ...clean } = p;
+    return clean;
+  });
+}
+
+/**
+ * Stream-friendly: Enrich products one by one and call callback for each
+ * @param {Array} products - Array of product objects
+ * @param {Function} onEnriched - Callback(product, index) called for each enriched product
+ * @param {number} concurrency - Max concurrent fetches (0 = unlimited)
+ * @returns {Promise<Array>} All enriched products
+ */
+async function enrichProductsWithStream(products, onEnriched, concurrency = DEFAULT_CONCURRENCY) {
+  console.log(`\n📝 Streaming enrichment for ${products.length} products (concurrency: ${concurrency || 'unlimited'})...`);
+  
+  const enrichedProducts = new Array(products.length);
+  
+  await runWithConcurrency(
+    products,
+    async (product, index) => {
+      const enriched = await enrichSingleProduct(product);
+      // Clean up internal flag
+      const { _enriched, ...clean } = enriched;
+      enrichedProducts[index] = clean;
+      
+      // Call callback immediately when this product is enriched
+      if (onEnriched) {
+        onEnriched(clean, index);
+      }
+      
+      return clean;
+    },
+    concurrency
+  );
+  
+  return enrichedProducts;
+}
+
+/**
+ * Search ZART with combined keywords using PARALLEL strategy
+ * @param {string[]} keywords - Array of keywords to combine
+ * @param {number} minProducts - Minimum number of products (not used for limiting anymore)
+ * @returns {Promise<Array>} Array of ALL unique product objects with search_query field
+ */
+async function searchZartCombinedParallel(keywords, minProducts = 4) {
+  const totalWords = countTotalWords(keywords);
+  
+  console.log(`\n🔍 ZART Parallel Search Strategy:`);
+  console.log(`   Keywords (${keywords.length}): ${keywords.join(', ')}`);
+  console.log(`   Total words: ${totalWords}`);
+  
+  let products = [];
+  
+  // Check total word count to decide strategy
+  if (totalWords > 10) {
+    console.log(`\n📋 Words > 10: Using PARALLEL batched multi-search`);
+    products = await searchZartBatchedParallel(keywords);
+  } else {
+    // For 10 or fewer words, use combined search (single request is already optimal)
+    const combinedQuery = keywords.join(' ');
+    const productCount = Math.max(keywords.length, minProducts);
+    console.log(`\n🔗 Words ≤ 10: Using combined search (${productCount} products)`);
+    
+    products = await searchZart(combinedQuery, productCount);
+    products = products.map(p => ({ ...p, search_query: p.search_query || combinedQuery }));
+  }
+  
+  // Final deduplication pass
+  const finalProducts = [];
+  const finalSeenUrls = new Set();
+  
+  for (const product of products) {
+    if (!isDuplicateProduct(product, finalSeenUrls)) {
+      trackProduct(product, finalSeenUrls);
+      finalProducts.push(product);
+    } else {
+      console.log(`   🔄 Final dedup: ${product.name?.substring(0, 40)}...`);
+    }
+  }
+  
+  console.log(`\n✅ Final unique products: ${finalProducts.length}`);
+  return finalProducts;
+}
+
 module.exports = {
   searchZart,
   searchZartCombined,
+  searchZartCombinedParallel,
   searchZartBatched,
+  searchZartBatchedParallel,
   getProductDetails,
   enrichProductsWithDescriptions,
+  enrichProductsWithDescriptionsParallel,
+  enrichProductsWithStream,
+  enrichSingleProduct,
+  calculateBatchParams,
   normalizeProductUrl,
   isDuplicateProduct,
+  countTotalWords,
   ZART_BASE_URL,
   NO_IMAGE_PLACEHOLDER,
+  DEFAULT_CONCURRENCY,
 };

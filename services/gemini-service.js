@@ -1,7 +1,7 @@
 /**
  * Vision AI Service for MoodScout
  * Uses OpenRouter API to analyze Pinterest board images
- * Supports multiple models with automatic fallback on rate limiting
+ * Supports multiple models with automatic fallback on rate limiting 
  */
 
 const fetch = require('node-fetch');
@@ -14,11 +14,13 @@ const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 // Vision models in order of preference (paid models for reliability)
 const VISION_MODELS = [
   'google/gemini-2.0-flash-001',  // Primary - Gemini 2.0 Flash (paid, reliable, vision capable)
+  //'google/gemini-2.0-flash-lite-001',
 ];
 
 // Retry configuration
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
+const API_REQUEST_TIMEOUT = 30000; // 30 seconds timeout for API requests
 
 /**
  * Sleep helper for retry delays
@@ -70,39 +72,52 @@ function bufferToBase64DataUrl(imageBuffer, mimeType = 'image/jpeg') {
  * @returns {Promise<Object>} API response
  */
 async function callVisionModel(model, imageDataUrl, prompt, apiKey) {
-  const response = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-      'HTTP-Referer': 'https://moodscout.shop',
-      'X-Title': 'MoodScout'
-    },
-    body: JSON.stringify({
-      model: model,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: prompt
-            },
-            {
-              type: 'image_url',
-              image_url: {
-                url: imageDataUrl
-              }
-            }
-          ]
-        }
-      ],
-      max_tokens: 1000,
-      temperature: 0.3
-    })
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT);
 
-  return response;
+  try {
+    const response = await fetch(OPENROUTER_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://moodscout.shop',
+        'X-Title': 'MoodScout'
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: prompt
+              },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: imageDataUrl
+                }
+              }
+            ]
+          }
+        ],
+        max_tokens: 1000,
+        temperature: 0.3
+      }),
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (error.name === 'AbortError') {
+      throw new Error(`API request timed out after ${API_REQUEST_TIMEOUT / 1000} seconds`);
+    }
+    throw error;
+  }
 }
 
 /**
