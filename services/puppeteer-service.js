@@ -9,7 +9,9 @@ let browserInstance = null;
  * Check if running on Vercel serverless
  */
 function isVercel() {
-  return process.env.VERCEL === 'true' || process.env.AWS_LAMBDA_FUNCTION_NAME;
+  // Check for Vercel environment variables
+  // VERCEL is '1' in Vercel environment
+  return process.env.VERCEL === '1' || process.env.VERCEL === 'true' || !!process.env.AWS_LAMBDA_FUNCTION_NAME;
 }
 
 /**
@@ -25,31 +27,83 @@ async function getBrowser() {
   console.log(`🌐 Launching browser (${isVercel() ? 'Vercel/Serverless' : 'Local'} mode)...`);
 
   if (isVercel()) {
-    // Vercel/Serverless: Use puppeteer-core with @sparticuz/chromium
-    const chromium = require('@sparticuz/chromium');
-    const puppeteer = require('puppeteer-core');
-    
-    browserInstance = await puppeteer.launch({
-      args: chromium.args,
-      defaultViewport: chromium.defaultViewport,
-      executablePath: await chromium.executablePath(),
-      headless: chromium.headless,
-    });
+    try {
+      // Vercel/Serverless: Use puppeteer-core with @sparticuz/chromium
+      const chromium = require('@sparticuz/chromium');
+      const puppeteer = require('puppeteer-core');
+      
+      // Configure Chromium for serverless (if method exists)
+      if (typeof chromium.setGraphicsMode === 'function') {
+        chromium.setGraphicsMode(false);
+      }
+      
+      // Get executable path
+      const executablePath = await chromium.executablePath();
+      console.log(`   📍 Chromium executable path: ${executablePath}`);
+      
+      // Optional: Load custom font if needed, or other setup
+      // await chromium.font('https://raw.githack.com/googlei18n/noto-emoji/master/fonts/NotoColorEmoji.ttf');
+
+      browserInstance = await puppeteer.launch({
+        args: [
+          ...chromium.args,
+          '--hide-scrollbars',
+          '--disable-web-security',
+          '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas',
+          '--no-first-run',
+          '--no-zygote',
+          '--single-process',
+          '--disable-gpu',
+          '--disable-setuid-sandbox',
+          '--disable-background-timer-throttling',
+          '--disable-backgrounding-occluded-windows',
+          '--disable-renderer-backgrounding',
+          '--disable-extensions',
+          '--disable-plugins',
+          '--disable-images',
+        ],
+        defaultViewport: chromium.defaultViewport,
+        executablePath: executablePath,
+        headless: chromium.headless,
+        ignoreHTTPSErrors: true,
+      });
+      
+      console.log('   ✅ Browser launched successfully on Vercel');
+    } catch (error) {
+      console.error('❌ Failed to launch browser on Vercel:', error);
+      console.error('Error details:', error.message);
+      console.error('Stack:', error.stack);
+      
+      // Provide a more helpful error message
+      const helpfulError = new Error(
+        `Browser launch failed on Vercel. This is a known issue with Chromium on serverless platforms. ` +
+        `For Pinterest URLs, the fast scraping method (no browser) should be used instead. ` +
+        `Original error: ${error.message}`
+      );
+      helpfulError.originalError = error;
+      throw helpfulError;
+    }
   } else {
     // Local development: Use full puppeteer
-    const puppeteer = require('puppeteer');
-    
-    browserInstance = await puppeteer.launch({
-      headless: 'new',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--disable-gpu',
-        '--window-size=1920x1080',
-      ],
-    });
+    try {
+      const puppeteer = require('puppeteer');
+      
+      browserInstance = await puppeteer.launch({
+        headless: 'new',
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas',
+          '--disable-gpu',
+          '--window-size=1920x1080',
+        ],
+      });
+    } catch (error) {
+      console.error('❌ Failed to launch local browser. Make sure "puppeteer" is installed in devDependencies.', error);
+      throw error;
+    }
   }
 
   console.log('✅ Browser launched successfully');

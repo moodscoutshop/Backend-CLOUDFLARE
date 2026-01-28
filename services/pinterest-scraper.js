@@ -19,14 +19,22 @@ const DOWNLOAD_DIR = path.join(__dirname, '..', 'pinterest_downloads');
 
 /**
  * Extract board name from Pinterest URL
+ * Handles various formats including query parameters and invite codes
  */
 function extractBoardName(url) {
-  // Handle various Pinterest URL formats
+  // First, strip query parameters from the URL
+  let cleanUrl = url.split('?')[0].split('#')[0];
+  
+  // Remove trailing slash for consistent matching
+  cleanUrl = cleanUrl.replace(/\/$/, '');
+  
+  // Handle various Pinterest URL formats:
   // https://www.pinterest.com/username/boardname/
   // https://pinterest.com/username/boardname
+  // https://www.pinterest.com/username/boardname/?invite_code=xxx
   // https://www.pinterest.com/pin/123456789/
   
-  const match = url.match(/pinterest\.com\/([^\/]+)\/([^\/\?]+)/);
+  const match = cleanUrl.match(/pinterest\.com\/([^\/]+)\/([^\/]+)$/);
   if (match) {
     return match[2].replace(/-/g, '_').toLowerCase();
   }
@@ -36,21 +44,63 @@ function extractBoardName(url) {
 }
 
 /**
+ * Clean Pinterest URL by stripping query parameters while preserving the core URL
+ * Handles invite_code, tracking params, etc.
+ */
+function cleanPinterestUrl(url) {
+  if (!url) return url;
+  
+  // Strip query parameters and hash fragments
+  let cleanUrl = url.split('?')[0].split('#')[0];
+  
+  // Ensure trailing slash for board URLs
+  if (cleanUrl.match(/pinterest\.com\/[^\/]+\/[^\/]+$/) && !cleanUrl.endsWith('/')) {
+    cleanUrl += '/';
+  }
+  
+  return cleanUrl;
+}
+
+/**
  * Expand shortened Pinterest URL (pin.it)
+ * First tries fetch with redirect following, falls back to Puppeteer
  */
 async function expandPinterestUrl(url) {
   if (!url.includes('pin.it')) {
-    return url;
+    // Even for non-pin.it URLs, clean them
+    return cleanPinterestUrl(url);
   }
   
   console.log('   📎 Expanding shortened URL...');
+  
+  // First, try using fetch with redirect following (faster, no browser needed)
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      },
+      timeout: 10000
+    });
+    
+    if (response.url && response.url.includes('pinterest.com')) {
+      const expandedUrl = cleanPinterestUrl(response.url);
+      console.log(`   📎 Expanded to: ${expandedUrl}`);
+      return expandedUrl;
+    }
+  } catch (fetchError) {
+    console.log(`   ⚠️ Fetch expand failed: ${fetchError.message}, trying Puppeteer...`);
+  }
+  
+  // Fallback to Puppeteer if fetch fails
   const { createPage, closePage } = require('./puppeteer-service');
   let page = null;
   
   try {
     page = await createPage();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    const expandedUrl = page.url();
+    const expandedUrl = cleanPinterestUrl(page.url());
     console.log(`   📎 Expanded to: ${expandedUrl}`);
     return expandedUrl;
   } catch (error) {
@@ -408,7 +458,7 @@ async function scrapePinterestBoardFast(inputUrl, maxImages = 16) {
   console.log(`   Max images: ${maxImages}`);
   console.log(`   Mode: ${isVercel() ? 'In-Memory (Vercel)' : 'Local (File System)'}`);
   
-  // Expand shortened URLs (still needs Puppeteer for pin.it URLs)
+  // Expand shortened URLs and clean query parameters
   let url = inputUrl;
   if (inputUrl.includes('pin.it')) {
     console.log('   📎 Shortened URL detected - expanding with fetch...');
@@ -420,12 +470,16 @@ async function scrapePinterestBoardFast(inputUrl, maxImages = 16) {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
       });
-      url = response.url;
+      url = cleanPinterestUrl(response.url);
       console.log(`   📎 Expanded to: ${url}`);
     } catch (e) {
       // If fetch fails, try the original URL anyway
       console.log(`   ⚠️ Could not expand URL, using original`);
     }
+  } else {
+    // Clean query params from regular URLs
+    url = cleanPinterestUrl(inputUrl);
+    console.log(`   📎 Cleaned URL: ${url}`);
   }
   
   const boardName = extractBoardName(url);
@@ -828,13 +882,29 @@ async function scrapePinterestBoard(inputUrl, maxImages = 16) {
       return fastResult;
     }
     
-    console.log(`⚠️ Fast method failed or returned no images. Falling back to Puppeteer...`);
+    console.log(`⚠️ Fast method failed or returned no images.`);
     if (fastResult.error) {
       console.log(`   Reason: ${fastResult.error}`);
     }
+    
+    // On Vercel, don't fall back to Puppeteer (it's unreliable)
+    if (isVercel()) {
+      console.log('   ⚠️ Skipping Puppeteer fallback on Vercel (browser launch issues)');
+      return {
+        success: false,
+        board_name: extractBoardName(inputUrl),
+        board_dir: path.join(DOWNLOAD_DIR, extractBoardName(inputUrl)),
+        total_images: 0,
+        images: [],
+        error: `Fast scraping failed: ${fastResult.error || 'No images found'}. Puppeteer is not available on Vercel.`,
+        method: 'fast-failed',
+      };
+    }
+    
+    console.log(`   Falling back to Puppeteer (local only)...`);
   }
   
-  // Fall back to Puppeteer method
+  // Fall back to Puppeteer method (local development only)
   console.log('\n🌐 Using PUPPETEER scraping method (browser-based)...');
   const puppeteerResult = await scrapePinterestBoardPuppeteer(inputUrl, maxImages);
   puppeteerResult.method = 'puppeteer';

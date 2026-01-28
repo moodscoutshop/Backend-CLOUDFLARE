@@ -15,7 +15,7 @@ const { scoreAndRankProducts, calculateProductScore } = require('./services/scor
 const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
 
 // ============================================================================
-// ZART SCRAPER - COMMENTED OUT (Replaced with eBay API)
+// ZART SCRAPER 
 // ============================================================================
 // const { 
 //   searchZart, 
@@ -152,14 +152,13 @@ app.get('/api/search/stream', async (req, res) => {
   let browserLaunched = false;
   
   try {
-    // Launch browser once at the start for optimal page reuse
-    console.log('🚀 Launching shared browser for all scraping operations...');
-    await getBrowser();
-    browserLaunched = true;
-    console.log('✅ Shared browser ready');
-    
-    // Detect search type
+    // Detect search type first (before launching browser)
     const isPinterest = isPinterestUrl(query);
+    
+    // Note: Browser is NOT needed for:
+    // - Keyword searches (use eBay API directly, no browser needed)
+    // - Pinterest fast scraping (uses fetch, no browser needed)
+    // Browser will only be launched if Pinterest fast scraping fails and falls back to Puppeteer
     
     if (isPinterest) {
       // ============================================
@@ -758,11 +757,14 @@ app.get('/api/search/stream', async (req, res) => {
     console.error('\n❌ Stream error:', error.message);
     sendSSE(res, 'error', { message: error.message });
   } finally {
-    // Close browser after search completes or fails
-    if (browserLaunched) {
-      console.log('🔒 Closing shared browser...');
+    // Close browser after search completes or fails (if it was launched)
+    // Note: Browser may have been launched during Pinterest Puppeteer fallback
+    try {
+      console.log('🔒 Closing browser...');
       await closeBrowser();
       console.log('✅ Browser closed');
+    } catch (closeError) {
+      console.warn('⚠️ Error closing browser (may not have been launched):', closeError.message);
     }
   }
   
