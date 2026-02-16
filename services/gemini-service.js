@@ -170,7 +170,8 @@ async function callVisionModel(model, imageDataUrl, prompt, apiKey) {
  * @param {string} gridImagePath - Path to the combined grid image
  * @returns {Promise<Object>} Analysis result with category, theme, contents, color_palette, summary
  */
-async function analyzeImageWithGemini(gridImagePath) {
+async function analyzeImageWithGemini(gridImagePath, options = {}) {
+  const { precisionSearch = false, _precisionFallbackAttempted = false } = options;
   const apiKey = process.env.OPENROUTER_API_KEY;
   
   if (!apiKey) {
@@ -180,8 +181,8 @@ async function analyzeImageWithGemini(gridImagePath) {
   // Convert image to base64
   const imageDataUrl = imageToBase64DataUrl(gridImagePath);
   
-  // Construct the prompt
-  const analysisPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Be concise and specific. Focus on identifying products, items, and styles that could be searched for on an e-commerce platform.
+  // Construct the prompt (normal vs precision)
+  const normalPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Be concise and specific. Focus on identifying products, items, and styles that could be searched for on an e-commerce platform.
 
 Return ONLY valid JSON in this exact format (no markdown, no code blocks, just pure JSON):
 {
@@ -194,6 +195,26 @@ Return ONLY valid JSON in this exact format (no markdown, no code blocks, just p
 
 For "contents", list 5-8 specific, searchable product types or items visible in the images (e.g., "wooden shelf", "macrame wall hanging", "ceramic vase", "linen throw pillow").
 For "color_palette", list 3-5 dominant colors using common color names.`;
+
+  const precisionPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Focus on generating HIGHLY SPECIFIC search keywords for e-commerce matching.
+
+Return ONLY valid JSON in this exact format (no markdown, no code blocks, just pure JSON):
+{
+  "category": "Main category (e.g., Home Decor, Fashion, Art, Jewelry, etc.)",
+  "theme": "Overall theme/style in 2-4 words (e.g., minimalist scandinavian, bohemian vintage)",
+  "contents": ["item1", "item2", "item3", "item4", "item5"],
+  "color_palette": ["color1", "color2", "color3", "color4"],
+  "summary": "A brief 1-2 sentence summary of the overall aesthetic and mood"
+}
+
+For "contents", list 5-10 highly specific, searchable phrases. Each item should be ONE concise phrase that includes extra detail such as: color, material, finish, pattern, style, era, brand/model/variant (only if clearly visible), and unique attributes.
+- Prefer specificity over general terms (avoid items like "car", "shirt", "home decor").
+- Do NOT invent brand/model/year if you are not confident—use descriptive attributes instead.
+- Output phrases suitable for marketplace search (e.g., "blue 2001 Porsche 911 sports car" OR "navy vintage denim jacket with patches" OR "mid-century walnut credenza with sliding doors").
+
+For "color_palette", list 3-5 dominant colors using common color names.`;
+
+  const analysisPrompt = precisionSearch ? precisionPrompt : normalPrompt;
 
   let lastError = null;
   
@@ -314,7 +335,7 @@ For "color_palette", list 3-5 dominant colors using common color names.`;
   console.error('❌ All vision models failed:', lastError?.message);
   console.log('⚠️ Using fallback values');
   
-  return {
+  const fallback = {
     category: 'General',
     theme: 'mixed style',
     contents: ['home decor', 'accessories'],
@@ -323,6 +344,14 @@ For "color_palette", list 3-5 dominant colors using common color names.`;
     error: lastError?.message,
     model_used: 'fallback'
   };
+
+  // If precision mode fails, fall back to the normal (existing) prompt path.
+  if (precisionSearch && !_precisionFallbackAttempted) {
+    console.warn('⚠️ Precision Search analysis failed. Falling back to normal keyword generation.');
+    return await analyzeImageWithGemini(gridImagePath, { precisionSearch: false, _precisionFallbackAttempted: true });
+  }
+
+  return fallback;
 }
 
 /**
@@ -340,7 +369,8 @@ async function analyzePinterestBoard(gridImagePath) {
  * @param {Buffer} imageBuffer - Image buffer
  * @returns {Promise<Object>} Analysis result with category, theme, contents, color_palette, summary
  */
-async function analyzeImageBufferWithGemini(imageBuffer) {
+async function analyzeImageBufferWithGemini(imageBuffer, options = {}) {
+  const { precisionSearch = false, _precisionFallbackAttempted = false } = options;
   const apiKey = process.env.OPENROUTER_API_KEY;
   
   if (!apiKey) {
@@ -350,8 +380,8 @@ async function analyzeImageBufferWithGemini(imageBuffer) {
   // Convert buffer to base64
   const imageDataUrl = bufferToBase64DataUrl(imageBuffer);
   
-  // Construct the prompt
-  const analysisPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Be concise and specific. Focus on identifying products, items, and styles that could be searched for on an e-commerce platform.
+  // Construct the prompt (normal vs precision)
+  const normalPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Be concise and specific. Focus on identifying products, items, and styles that could be searched for on an e-commerce platform.
 
 Return ONLY valid JSON in this exact format (no markdown, no code blocks, just pure JSON):
 {
@@ -364,6 +394,26 @@ Return ONLY valid JSON in this exact format (no markdown, no code blocks, just p
 
 For "contents", list 5-8 specific, searchable product types or items visible in the images (e.g., "wooden shelf", "macrame wall hanging", "ceramic vase", "linen throw pillow").
 For "color_palette", list 3-5 dominant colors using common color names.`;
+
+  const precisionPrompt = `Analyze this mood board image and provide a JSON response with the following structure. Focus on generating HIGHLY SPECIFIC search keywords for e-commerce matching.
+
+Return ONLY valid JSON in this exact format (no markdown, no code blocks, just pure JSON):
+{
+  "category": "Main category (e.g., Home Decor, Fashion, Art, Jewelry, etc.)",
+  "theme": "Overall theme/style in 2-4 words (e.g., minimalist scandinavian, bohemian vintage)",
+  "contents": ["item1", "item2", "item3", "item4", "item5"],
+  "color_palette": ["color1", "color2", "color3", "color4"],
+  "summary": "A brief 1-2 sentence summary of the overall aesthetic and mood"
+}
+
+For "contents", list 5-10 highly specific, searchable phrases. Each item should be ONE concise phrase that includes extra detail such as: color, material, finish, pattern, style, era, brand/model/variant (only if clearly visible), and unique attributes.
+- Prefer specificity over general terms (avoid items like "car", "shirt", "home decor").
+- Do NOT invent brand/model/year if you are not confident—use descriptive attributes instead.
+- Output phrases suitable for marketplace search.
+
+For "color_palette", list 3-5 dominant colors using common color names.`;
+
+  const analysisPrompt = precisionSearch ? precisionPrompt : normalPrompt;
 
   let lastError = null;
   
@@ -473,7 +523,7 @@ For "color_palette", list 3-5 dominant colors using common color names.`;
   // All models failed - return fallback
   console.error('❌ All vision models failed (buffer mode):', lastError?.message);
   
-  return {
+  const fallback = {
     category: 'General',
     theme: 'mixed style',
     contents: ['home decor', 'accessories'],
@@ -482,16 +532,25 @@ For "color_palette", list 3-5 dominant colors using common color names.`;
     error: lastError?.message,
     model_used: 'fallback'
   };
+
+  // If precision mode fails, fall back to the normal (existing) prompt path.
+  if (precisionSearch && !_precisionFallbackAttempted) {
+    console.warn('⚠️ Precision Search analysis failed (buffer mode). Falling back to normal keyword generation.');
+    return await analyzeImageBufferWithGemini(imageBuffer, { precisionSearch: false, _precisionFallbackAttempted: true });
+  }
+
+  return fallback;
 }
 
 /**
- * Generate a short explanation of why a product is relevant to a search query
- * @param {string} searchQuery - User's search query
+ * Generate a short explanation of why a product is relevant to a search query or uploaded image
+ * @param {string} searchQuery - User's search query or AI-generated image description (visual context)
  * @param {Array<string>} keywords - Keywords/filters used to retrieve the product
  * @param {Object} product - Product metadata (name, description, etc.)
+ * @param {boolean} [isVisualContext] - When true, context is from uploaded image(s); use visual explanation style
  * @returns {Promise<string>} Short explanation text
  */
-async function explainProductRelevance(searchQuery, keywords, product) {
+async function explainProductRelevance(searchQuery, keywords, product, isVisualContext = false) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   
   if (!apiKey) {
@@ -502,9 +561,18 @@ async function explainProductRelevance(searchQuery, keywords, product) {
   const productName = product.name || 'this product';
   const productDescription = product.description || '';
   
-  const prompt = `Explain why "${productName}" is relevant to the search query "${searchQuery}"${keywordsText ? ` and keywords: ${keywordsText}` : ''}.
+  const prompt = isVisualContext
+    ? `The user's uploaded image was described as: "${searchQuery}"${keywordsText ? `. Keywords extracted for matching: ${keywordsText}` : ''}.
+
+Product: "${productName}"
+Product details: ${productDescription ? productDescription.substring(0, 300) : 'No description available'}
+${product.match_score ? `Match score: ${product.match_score}%` : ''}
+
+Explain in 2-3 short sentences why this product is relevant to the user's uploaded image. Reference the image description (object type, material, color, style, or other visual traits) and how the product matches. Write as if addressing the user: e.g. "Your uploaded image contains... This item matches..." Do not use markdown.`
+    : `Explain why "${productName}" is relevant to the search query "${searchQuery}"${keywordsText ? ` and keywords: ${keywordsText}` : ''}.
 
 Product details: ${productDescription ? productDescription.substring(0, 300) : 'No description available'}
+${product.match_score ? `Match score: ${product.match_score}%` : ''}
 
 Provide a very short, concise explanation (2-3 sentences maximum) describing:
 1. Why this product is being shown

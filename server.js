@@ -5,11 +5,10 @@ const { Client } = require('pg');
 const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
+const fetch = require('node-fetch');
 
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
-// Import custom services - Node.js only (no Python dependency)
-const { analyzeImageWithGemini, analyzeImageBufferWithGemini } = require('./services/gemini-service');
 const { createGridFromDirectory, createImageGridFromBuffers, isVercel } = require('./services/image-grid-service');
 const { scoreAndRankProducts, calculateProductScore } = require('./services/scoring-service');
 const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
@@ -37,14 +36,30 @@ const {
   enrichProductsWithDetails,
   generateEbayWidgetEmbed,
   getEbayCategories,
+  getAccessToken,
 } = require('./services/ebay-service');
 
 // Placeholder image for products without images
 const NO_IMAGE_PLACEHOLDER = 'https://www.freeiconspng.com/uploads/no-image-icon-6.png';
 
 const { getBrowser, closeBrowser } = require('./services/puppeteer-service');
+const multer = require('multer');
 
 const app = express();
+
+// Multer for multipart image uploads (memory storage for visual search)
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB per file
+  fileFilter: (req, file, cb) => {
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    if (allowed.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Use JPEG, PNG, WebP or GIF.'), false);
+    }
+  }
+});
 const PORT = process.env.PORT || 5000;
 
 // Middleware
@@ -94,14 +109,6 @@ function sendSSE(res, event, data) {
 }
 
 /**
- * Send SSE event to client
- */
-function sendSSE(res, event, data) {
-  res.write(`event: ${event}\n`);
-  res.write(`data: ${JSON.stringify(data)}\n\n`);
-}
-
-/**
  * Send progress update to client
  * @param {Response} res - Express response
  * @param {string} phase - Current phase (pinterest, grid, analysis, products, enriching)
@@ -124,6 +131,10 @@ function sendProgress(res, phase, progress, subStep, extra = {}) {
 
 app.get('/api/search/stream', async (req, res) => {
   const { query } = req.query;
+  const precisionSearch = (() => {
+    const raw = String(req.query?.precision || '').toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  })();
   
   console.log('\n' + '='.repeat(60));
   console.log('🔄 SSE Stream Search initiated');
@@ -154,6 +165,10 @@ app.get('/api/search/stream', async (req, res) => {
   try {
     // Detect search type first (before launching browser)
     const isPinterest = isPinterestUrl(query);
+    // Note: Browser is NOT needed for:
+    // - Keyword searches (use eBay API directly, no browser needed)
+    // - Pinterest fast scraping (uses fetch, no browser needed)
+    // Browser will only be launched if Pinterest fast scraping fails and falls back to Puppeteer
     
     // Note: Browser is NOT needed for:
     // - Keyword searches (use eBay API directly, no browser needed)
@@ -248,11 +263,11 @@ app.get('/api/search/stream', async (req, res) => {
       if (Buffer.isBuffer(imageForAnalysis)) {
         // Use buffer-based analysis for Vercel
         sendProgress(res, 'analysis', 35, 'AI is analyzing your mood board...');
-        analysis = await analyzeImageBufferWithGemini(imageForAnalysis);
+        analysis = await analyzeImageBufferWithGemini(imageForAnalysis, { precisionSearch });
       } else {
         // Use file-based analysis for local
         sendProgress(res, 'analysis', 35, 'AI is analyzing your mood board...');
-        analysis = await analyzeImageWithGemini(imageForAnalysis);
+        analysis = await analyzeImageWithGemini(imageForAnalysis, { precisionSearch });
       }
       
       sendProgress(res, 'analysis', 45, `Found ${analysis.contents?.length || 0} product keywords`);
@@ -491,10 +506,10 @@ app.get('/api/search/stream', async (req, res) => {
           
           // Score products using AI analysis
           sendSSE(res, 'status', { 
-            step: 'enriching', 
+            step: 'search', 
             message: `Scoring ${productsWithQuery.length} products...` 
           });
-          sendProgress(res, 'enriching', 72, `Scoring products...`, { current: 0, total: productsWithQuery.length });
+          sendProgress(res, 'search', 72, `Scoring products...`, { current: 0, total: productsWithQuery.length });
           
           console.log(`\n📝 Scoring eBay products based on AI analysis...`);
           
@@ -515,13 +530,13 @@ app.get('/api/search/stream', async (req, res) => {
             });
             
             // Progress from 72% to 95% during scoring
-            const enrichProgress = 72 + Math.round(((index + 1) / productsWithQuery.length) * 23);
-            sendProgress(res, 'enriching', enrichProgress, `Scored ${index + 1}/${productsWithQuery.length} products`, { current: index + 1, total: productsWithQuery.length });
+            const scoringProgress = 72 + Math.round(((index + 1) / productsWithQuery.length) * 23);
+            sendProgress(res, 'search', scoringProgress, `Scored ${index + 1}/${productsWithQuery.length} products`, { current: index + 1, total: productsWithQuery.length });
             
             console.log(`   ✅ [${index + 1}/${productsWithQuery.length}] Scored: ${product.name?.substring(0, 30)}... (score: ${scoring.finalScore})`);
           }
           
-          sendProgress(res, 'enriching', 95, 'All products scored!');
+          sendProgress(res, 'search', 95, 'All products scored!');
           console.log('\n📊 All eBay products scored');
         }
       }
@@ -645,20 +660,20 @@ app.get('/api/search/stream', async (req, res) => {
       // eBay KEYWORD SEARCH (New Implementation)
       // ============================================================================
       console.log('🔤 Detected keyword search');
-      sendSSE(res, 'status', { step: 'products', message: `Searching eBay for "${query}"...` });
-      sendProgress(res, 'products', 10, `Searching for "${query}"...`);
+      sendSSE(res, 'status', { step: 'search', message: `Searching eBay for "${query}"...` });
+      sendProgress(res, 'search', 10, `Searching for "${query}"...`);
       
       // Search eBay directly with keyword
       console.log(`\n🛍️ Direct eBay search: "${query}"`);
-      sendProgress(res, 'products', 20, 'Connecting to eBay...');
+      sendProgress(res, 'search', 20, 'Connecting to eBay...');
       const ebayResult = await searchEbay(query, 12);
       let products = ebayResult.products || [];
-      sendProgress(res, 'products', 50, `Found ${products.length} products`);
+      sendProgress(res, 'search', 50, `Found ${products.length} products`);
       
       // Handle no results
       if (products.length === 0) {
         console.log('\n❌ No products found for keyword search');
-        sendProgress(res, 'products', 70, 'No products found');
+        sendProgress(res, 'search', 70, 'No products found');
         sendSSE(res, 'products_basic', {
           products: [],
           total_products: 0,
@@ -682,7 +697,7 @@ app.get('/api/search/stream', async (req, res) => {
         
         // Send basic product info IMMEDIATELY
         console.log(`\n📤 Sending ${productsWithIndex.length} eBay products...`);
-        sendProgress(res, 'products', 55, `Sending ${productsWithIndex.length} products...`);
+        sendProgress(res, 'search', 55, `Sending ${productsWithIndex.length} products...`);
         sendSSE(res, 'products_basic', {
           products: productsWithIndex.map(p => ({
             id: p.id,
@@ -706,10 +721,10 @@ app.get('/api/search/stream', async (req, res) => {
         
         // Score products (simple scoring for keyword search)
         sendSSE(res, 'status', { 
-          step: 'enriching', 
+          step: 'search', 
           message: `Scoring ${productsWithIndex.length} products...` 
         });
-        sendProgress(res, 'enriching', 60, `Scoring products...`, { current: 0, total: productsWithIndex.length });
+        sendProgress(res, 'search', 60, `Scoring products...`, { current: 0, total: productsWithIndex.length });
         
         console.log(`\n📝 Scoring eBay products...`);
         
@@ -733,13 +748,13 @@ app.get('/api/search/stream', async (req, res) => {
           });
           
           // Progress from 60% to 95% during scoring
-          const enrichProgress = 60 + Math.round(((index + 1) / productsWithIndex.length) * 35);
-          sendProgress(res, 'enriching', enrichProgress, `Scored ${index + 1}/${productsWithIndex.length} products`, { current: index + 1, total: productsWithIndex.length });
+          const scoringProgress = 60 + Math.round(((index + 1) / productsWithIndex.length) * 35);
+          sendProgress(res, 'search', scoringProgress, `Scored ${index + 1}/${productsWithIndex.length} products`, { current: index + 1, total: productsWithIndex.length });
           
           console.log(`   ✅ [${index + 1}/${productsWithIndex.length}] Scored: ${product.name?.substring(0, 30)}...`);
         }
         
-        sendProgress(res, 'enriching', 95, 'All products scored!');
+        sendProgress(res, 'search', 95, 'All products scored!');
         console.log('\n📊 All descriptions streamed');
       }
       
@@ -772,6 +787,459 @@ app.get('/api/search/stream', async (req, res) => {
 });
 
 // ============================================================================
+// SSE STREAMING IMAGE SEARCH (Visual search - upload/camera)
+// ============================================================================
+// POST multipart/form-data with field "images" (multiple files).
+// Same downstream flow as Pinterest: grid -> analysis -> eBay.
+app.post('/api/search/stream-images', (req, res, next) => {
+  upload.array('images', 16)(req, res, (err) => {
+    if (err) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.flushHeaders();
+      sendSSE(res, 'error', { message: err.message || 'Upload failed.' });
+      res.end();
+      return;
+    }
+    next();
+  });
+}, async (req, res) => {
+  const startTime = Date.now();
+  const precisionSearch = (() => {
+    const raw = String(req.body?.precision || '').toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  })();
+
+  const setSSEHeaders = () => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.flushHeaders();
+  };
+
+  if (!req.files || req.files.length === 0) {
+    setSSEHeaders();
+    sendSSE(res, 'error', { message: 'Please upload at least one image.' });
+    res.end();
+    return;
+  }
+
+  const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+  const files = req.files.filter(f => f.buffer && allowedTypes.includes(f.mimetype));
+  if (files.length === 0) {
+    setSSEHeaders();
+    sendSSE(res, 'error', { message: 'No valid images. Use JPEG, PNG, WebP or GIF.' });
+    res.end();
+    return;
+  }
+
+  setSSEHeaders();
+  req.on('close', () => console.log('📴 Client disconnected (image search)'));
+
+  console.log('\n' + '='.repeat(60));
+  console.log('📷 SSE Image Search (visual search)');
+  console.log('='.repeat(60));
+  console.log(`Images: ${files.length}`);
+
+  try {
+    const buffers = files.map(f => f.buffer);
+    sendSSE(res, 'status', { step: 'pinterest', message: 'Processing your images...' });
+    sendProgress(res, 'pinterest', 5, `Received ${files.length} image(s)`);
+
+    const dataUrls = buffers.map((buf, i) => {
+      const mime = files[i].mimetype || 'image/jpeg';
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    });
+
+    sendProgress(res, 'pinterest', 20, 'Images ready');
+    sendSSE(res, 'pinterest_images', {
+      board_name: 'Your photos',
+      total_images: files.length,
+      images: dataUrls.map((url, index) => ({ index, url, localUrl: url }))
+    });
+
+    sendSSE(res, 'status', { step: 'analysis', message: 'Analyzing images with AI...' });
+    sendProgress(res, 'grid', 25, 'Creating image grid...');
+
+    let imageForAnalysis;
+    if (buffers.length === 1) {
+      sendProgress(res, 'grid', 28, 'Single image, using directly...');
+      imageForAnalysis = buffers[0];
+    } else {
+      const gridResult = await createImageGridFromBuffers(buffers);
+      sendProgress(res, 'grid', 30, `Grid created: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
+      imageForAnalysis = gridResult.gridBuffer;
+    }
+
+    sendProgress(res, 'analysis', 32, 'AI is analyzing your images...');
+    const analysis = await analyzeImageBufferWithGemini(imageForAnalysis, { precisionSearch });
+    sendProgress(res, 'analysis', 45, `Found ${analysis.contents?.length || 0} product keywords`);
+
+    sendSSE(res, 'analysis', {
+      category: analysis.category,
+      theme: analysis.theme,
+      contents: analysis.contents || [],
+      color_palette: analysis.color_palette || [],
+      summary: analysis.summary,
+      model_used: analysis.model_used
+    });
+
+    const searchKeywords = [...(analysis.contents || [])];
+    const contentsCount = searchKeywords.length;
+
+    if (contentsCount === 0) {
+      sendProgress(res, 'products', 70, 'No keywords found for search');
+      sendSSE(res, 'products_basic', {
+        products: [],
+        total_products: 0,
+        message: 'No product keywords could be extracted from the images.'
+      });
+    } else {
+      sendSSE(res, 'status', { step: 'products', message: `Finding matching products on eBay (${contentsCount} keywords)...` });
+      sendProgress(res, 'products', 47, `Searching eBay with ${contentsCount} keywords...`);
+
+      const ebayResult = await searchEbayWithKeywords(searchKeywords, 4);
+      let products = ebayResult.products || [];
+      sendProgress(res, 'products', 65, `Found ${products.length} products on eBay`);
+
+      const isGenericResult = (p) => {
+        const genericTerms = ['gift card', 'gift cards', 'voucher', 'e-gift'];
+        const name = (p.name || '').toLowerCase();
+        return genericTerms.some(term => name.includes(term));
+      };
+      products = products.filter(p => !isGenericResult(p));
+      sendProgress(res, 'products', 70, `${products.length} products after filtering`);
+
+      if (products.length === 0) {
+        sendSSE(res, 'products_basic', {
+          products: [],
+          total_products: 0,
+          message: 'No matching products found on eBay.'
+        });
+      } else {
+        const combinedQuery = searchKeywords.join(' ');
+        const productsWithQuery = products.map((p, index) => ({
+          ...p,
+          _index: index,
+          search_query: p.search_query || combinedQuery,
+          image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+        }));
+
+        sendSSE(res, 'products_basic', {
+          products: productsWithQuery.map(p => ({
+            id: p.id,
+            name: p.name,
+            url: p.url,
+            image: p.image,
+            price: p.price,
+            priceValue: p.priceValue,
+            priceCurrency: p.priceCurrency,
+            condition: p.condition,
+            seller: p.seller,
+            search_query: p.search_query,
+            description: p.description || '',
+            categories: p.categories || [],
+            match_score: null,
+            score_breakdown: null
+          })),
+          total_products: productsWithQuery.length,
+          ebay_widget: generateEbayWidgetEmbed(productsWithQuery)
+        });
+
+        sendSSE(res, 'status', { step: 'search', message: `Scoring ${productsWithQuery.length} products...` });
+        sendProgress(res, 'search', 72, 'Scoring products...', { current: 0, total: productsWithQuery.length });
+
+        for (let index = 0; index < productsWithQuery.length; index++) {
+          const product = productsWithQuery[index];
+          const scoring = calculateProductScore(product, analysis);
+          sendSSE(res, 'product_score', {
+            index,
+            url: product.url,
+            id: product.id,
+            match_score: scoring.finalScore,
+            score_breakdown: scoring.breakdown
+          });
+          const scoringProgress = 72 + Math.round(((index + 1) / productsWithQuery.length) * 23);
+          sendProgress(res, 'search', scoringProgress, `Scored ${index + 1}/${productsWithQuery.length} products`, { current: index + 1, total: productsWithQuery.length });
+        }
+        sendProgress(res, 'search', 95, 'All products scored!');
+      }
+    }
+
+    sendProgress(res, 'complete', 100, 'Search complete!');
+    const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
+    sendSSE(res, 'complete', {
+      success: true,
+      searchType: 'pinterest',
+      processing_time: parseFloat(processingTime)
+    });
+  } catch (error) {
+    console.error('\n❌ Image search error:', error.message);
+    sendSSE(res, 'error', { message: error.message || 'Image search failed.' });
+  }
+  res.end();
+});
+
+// ============================================================================
+// RE-ANALYZE FROM SELECTED IMAGES (SSE)
+// ============================================================================
+/**
+ * POST /api/search/from-images
+ * Accepts an array of image URLs from the existing search results,
+ * downloads them, creates a grid, re-analyzes with AI, then searches products.
+ * Reuses existing service modules (image-grid, gemini, ebay).
+ * Body (JSON): { imageUrls: string[], precision?: boolean }
+ */
+app.post('/api/search/from-images', async (req, res) => {
+  const startTime = Date.now();
+  const { imageUrls, precision } = req.body || {};
+  const precisionSearch = precision === true || precision === '1' || precision === 'true';
+
+  // SSE headers
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.flushHeaders();
+  req.on('close', () => console.log('📴 Client disconnected (from-images)'));
+
+  if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
+    sendSSE(res, 'error', { message: 'imageUrls array is required.' });
+    res.end();
+    return;
+  }
+
+  console.log('\n' + '='.repeat(60));
+  console.log('🔄 Re-analyze from selected images');
+  console.log('='.repeat(60));
+  console.log(`   Images: ${imageUrls.length}`);
+
+  try {
+    // Step 1: Download images into buffers
+    sendSSE(res, 'status', { step: 'analysis', message: 'Processing selected images...' });
+    sendProgress(res, 'analysis', 5, `Downloading ${imageUrls.length} image(s)...`);
+
+    const downloadedBuffers = [];
+    for (let i = 0; i < imageUrls.length; i++) {
+      try {
+        const url = imageUrls[i];
+        let buf;
+        if (url.startsWith('data:')) {
+          // data URL - extract base64
+          const base64 = url.split(',')[1];
+          buf = Buffer.from(base64, 'base64');
+        } else {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          buf = Buffer.from(await resp.arrayBuffer());
+        }
+        downloadedBuffers.push(buf);
+      } catch (dlErr) {
+        console.warn(`   ⚠️ Failed to download image ${i}: ${dlErr.message}`);
+      }
+    }
+
+    if (downloadedBuffers.length === 0) {
+      sendSSE(res, 'error', { message: 'Could not download any of the selected images.' });
+      res.end();
+      return;
+    }
+
+    sendProgress(res, 'analysis', 15, `Downloaded ${downloadedBuffers.length} image(s)`);
+
+    // Step 2: Create grid (reuse image-grid-service)
+    let imageForAnalysis;
+    if (downloadedBuffers.length === 1) {
+      sendProgress(res, 'analysis', 20, 'Single image, using directly...');
+      imageForAnalysis = downloadedBuffers[0];
+    } else {
+      sendProgress(res, 'analysis', 18, `Creating grid from ${downloadedBuffers.length} images...`);
+      const gridResult = await createImageGridFromBuffers(downloadedBuffers);
+      sendProgress(res, 'analysis', 25, `Grid created: ${gridResult.dimensions.cols}x${gridResult.dimensions.rows}`);
+      imageForAnalysis = gridResult.gridBuffer;
+    }
+
+    // Step 3: Analyze with Gemini (reuse gemini-service)
+    sendProgress(res, 'analysis', 30, 'AI is analyzing selected images...');
+    const analysis = await analyzeImageBufferWithGemini(imageForAnalysis, { precisionSearch });
+    sendProgress(res, 'analysis', 50, `Found ${analysis.contents?.length || 0} product keywords`);
+
+    sendSSE(res, 'analysis', {
+      category: analysis.category,
+      theme: analysis.theme,
+      contents: analysis.contents || [],
+      color_palette: analysis.color_palette || [],
+      summary: analysis.summary,
+      model_used: analysis.model_used
+    });
+
+    // Step 4: Search eBay (reuse ebay-service)
+    const searchKeywords = [...(analysis.contents || [])];
+    const contentsCount = searchKeywords.length;
+
+    if (contentsCount === 0) {
+      sendProgress(res, 'search', 70, 'No keywords found for search');
+      sendSSE(res, 'products_basic', { products: [], total_products: 0, message: 'No product keywords from analysis.' });
+    } else {
+      sendSSE(res, 'status', { step: 'products', message: `Searching eBay with ${contentsCount} keywords...` });
+      sendProgress(res, 'search', 55, `Searching eBay with ${contentsCount} keywords...`);
+
+      const ebayResult = await searchEbayWithKeywords(searchKeywords, 4);
+      let products = (ebayResult.products || []).filter(p => {
+        const name = (p.name || '').toLowerCase();
+        return !['gift card', 'gift cards', 'voucher', 'e-gift'].some(t => name.includes(t));
+      });
+      sendProgress(res, 'search', 70, `${products.length} products after filtering`);
+
+      if (products.length === 0) {
+        sendSSE(res, 'products_basic', { products: [], total_products: 0, message: 'No matching products found on eBay.' });
+      } else {
+        const combinedQuery = searchKeywords.join(' ');
+        const productsWithQuery = products.map((p, index) => ({
+          ...p, _index: index,
+          search_query: p.search_query || combinedQuery,
+          image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+        }));
+
+        sendSSE(res, 'products_basic', {
+          products: productsWithQuery.map(p => ({
+            id: p.id, name: p.name, url: p.url, image: p.image, price: p.price,
+            priceValue: p.priceValue, priceCurrency: p.priceCurrency, condition: p.condition,
+            seller: p.seller, search_query: p.search_query, description: p.description || '',
+            categories: p.categories || [], match_score: null, score_breakdown: null
+          })),
+          total_products: productsWithQuery.length,
+          ebay_widget: generateEbayWidgetEmbed(productsWithQuery)
+        });
+
+        sendProgress(res, 'search', 72, 'Scoring products...', { current: 0, total: productsWithQuery.length });
+        for (let i = 0; i < productsWithQuery.length; i++) {
+          const scoring = calculateProductScore(productsWithQuery[i], analysis);
+          sendSSE(res, 'product_score', {
+            index: i, url: productsWithQuery[i].url, id: productsWithQuery[i].id,
+            match_score: scoring.finalScore, score_breakdown: scoring.breakdown
+          });
+          sendProgress(res, 'search', 72 + Math.round(((i + 1) / productsWithQuery.length) * 23),
+            `Scored ${i + 1}/${productsWithQuery.length}`, { current: i + 1, total: productsWithQuery.length });
+        }
+        sendProgress(res, 'search', 95, 'All products scored!');
+      }
+    }
+
+    sendProgress(res, 'complete', 100, 'Search complete!');
+    sendSSE(res, 'complete', {
+      success: true, searchType: 'from-images',
+      processing_time: parseFloat(((Date.now() - startTime) / 1000).toFixed(2))
+    });
+  } catch (error) {
+    console.error('❌ from-images error:', error.message);
+    sendSSE(res, 'error', { message: error.message || 'Re-analysis failed.' });
+  }
+  res.end();
+});
+
+// ============================================================================
+// SEARCH PRODUCTS FROM KEYWORDS (SSE)
+// ============================================================================
+/**
+ * POST /api/search/from-keywords
+ * Accepts an array of keywords, searches eBay directly, returns products via SSE.
+ * Reuses existing ebay-service and scoring-service.
+ * Body (JSON): { keywords: string[], analysisData?: object }
+ */
+app.post('/api/search/from-keywords', async (req, res) => {
+  const startTime = Date.now();
+  const { keywords, analysisData } = req.body || {};
+
+  // SSE headers
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.flushHeaders();
+  req.on('close', () => console.log('📴 Client disconnected (from-keywords)'));
+
+  if (!Array.isArray(keywords) || keywords.length === 0) {
+    sendSSE(res, 'error', { message: 'keywords array is required.' });
+    res.end();
+    return;
+  }
+
+  console.log('\n' + '='.repeat(60));
+  console.log('🔤 Search products from keywords');
+  console.log('='.repeat(60));
+  console.log(`   Keywords: ${keywords.join(', ')}`);
+
+  try {
+    sendSSE(res, 'status', { step: 'search', message: `Searching eBay with ${keywords.length} keywords...` });
+    sendProgress(res, 'search', 10, `Searching with ${keywords.length} keywords...`);
+
+    const ebayResult = await searchEbayWithKeywords(keywords, 4);
+    let products = (ebayResult.products || []).filter(p => {
+      const name = (p.name || '').toLowerCase();
+      return !['gift card', 'gift cards', 'voucher', 'e-gift'].some(t => name.includes(t));
+    });
+    sendProgress(res, 'search', 50, `Found ${products.length} products on eBay`);
+
+    if (products.length === 0) {
+      sendSSE(res, 'products_basic', { products: [], total_products: 0, message: 'No matching products found.' });
+    } else {
+      const combinedQuery = keywords.join(' ');
+      const productsWithQuery = products.map((p, index) => ({
+        ...p, _index: index,
+        search_query: p.search_query || combinedQuery,
+        image: (p.image && p.image.trim() !== '') ? p.image : NO_IMAGE_PLACEHOLDER,
+      }));
+
+      sendSSE(res, 'products_basic', {
+        products: productsWithQuery.map(p => ({
+          id: p.id, name: p.name, url: p.url, image: p.image, price: p.price,
+          priceValue: p.priceValue, priceCurrency: p.priceCurrency, condition: p.condition,
+          seller: p.seller, search_query: p.search_query, description: p.description || '',
+          categories: p.categories || [], match_score: null, score_breakdown: null
+        })),
+        total_products: productsWithQuery.length,
+        ebay_widget: generateEbayWidgetEmbed(productsWithQuery)
+      });
+
+      sendProgress(res, 'search', 55, 'Scoring products...', { current: 0, total: productsWithQuery.length });
+
+      for (let i = 0; i < productsWithQuery.length; i++) {
+        const product = productsWithQuery[i];
+        // Use provided analysisData for scoring if available, otherwise simple order-based scoring
+        let scoring;
+        if (analysisData && analysisData.contents) {
+          scoring = calculateProductScore(product, analysisData);
+        } else {
+          const score = Math.max(50, 100 - (i * 5));
+          scoring = { finalScore: score, breakdown: { content: score, color: 0, category: 0, theme: 0 } };
+        }
+        sendSSE(res, 'product_score', {
+          index: i, url: product.url, id: product.id,
+          match_score: scoring.finalScore, score_breakdown: scoring.breakdown
+        });
+        sendProgress(res, 'search', 55 + Math.round(((i + 1) / productsWithQuery.length) * 40),
+          `Scored ${i + 1}/${productsWithQuery.length}`, { current: i + 1, total: productsWithQuery.length });
+      }
+      sendProgress(res, 'search', 95, 'All products scored!');
+    }
+
+    sendProgress(res, 'complete', 100, 'Search complete!');
+    sendSSE(res, 'complete', {
+      success: true, searchType: 'from-keywords',
+      processing_time: parseFloat(((Date.now() - startTime) / 1000).toFixed(2))
+    });
+  } catch (error) {
+    console.error('❌ from-keywords error:', error.message);
+    sendSSE(res, 'error', { message: error.message || 'Keyword search failed.' });
+  }
+  res.end();
+});
+
+// ============================================================================
 // PRODUCT RELEVANCE ENDPOINT
 // ============================================================================
 
@@ -780,18 +1248,22 @@ app.get('/api/search/stream', async (req, res) => {
  * Generate AI explanation for why a product is relevant to a search query
  */
 app.post('/api/product/relevance', async (req, res) => {
-  const { searchQuery, keywords, product } = req.body;
+  const { searchQuery, visualContext, keywords, product } = req.body;
+  
+  // For direct photo upload: use AI-generated image description when no text query
+  const effectiveContext = searchQuery || visualContext || '';
   
   console.log('\n🔍 Product Relevance Request:');
-  console.log(`   Query: ${searchQuery}`);
+  console.log(`   Query: ${searchQuery || '(none)'}`);
+  if (visualContext) console.log(`   Visual context: ${String(visualContext).substring(0, 80)}...`);
   console.log(`   Keywords: ${keywords}`);
   console.log(`   Product: ${product?.name || 'Unknown'}`);
   
-  // Validate required fields
-  if (!searchQuery) {
+  // Validate: need either search query or visual context (e.g. from photo upload)
+  if (!effectiveContext) {
     return res.status(400).json({
       success: false,
-      message: 'searchQuery is required'
+      message: 'searchQuery or visualContext is required'
     });
   }
   
@@ -804,9 +1276,10 @@ app.post('/api/product/relevance', async (req, res) => {
   
   try {
     const explanation = await explainProductRelevance(
-      searchQuery,
+      effectiveContext,
       keywords || [],
-      product
+      product,
+      !!visualContext
     );
     
     console.log(`   ✅ Generated explanation: ${explanation.substring(0, 100)}...`);
@@ -821,6 +1294,55 @@ app.post('/api/product/relevance', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to generate explanation',
+      error: error.message
+    });
+  }
+});
+
+// ============================================================================
+// DEEP FETCH ENDPOINT (On-demand expansion, additive only)
+// ============================================================================
+
+/**
+ * POST /api/search/deep-fetch
+ * Fetch additional products per AI keyword without changing the core flow.
+ * Body:
+ * - keywords: string[] (AI-generated keywords)
+ * - productsPerKeyword: number (4, 8, 12, 20)
+ */
+app.post('/api/search/deep-fetch', async (req, res) => {
+  try {
+    const { keywords, productsPerKeyword } = req.body || {};
+
+    if (!Array.isArray(keywords) || keywords.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'keywords array is required'
+      });
+    }
+
+    const allowedDepths = [4, 8, 12, 20];
+    const perKeyword = allowedDepths.includes(Number(productsPerKeyword))
+      ? Number(productsPerKeyword)
+      : 4;
+
+    console.log('\n🔎 Deep Fetch request received:');
+    console.log(`   Keywords: ${keywords.join(', ')}`);
+    console.log(`   Products per keyword: ${perKeyword}`);
+
+    const result = await searchEbayWithKeywords(keywords, perKeyword);
+
+    return res.status(200).json({
+      success: result.success,
+      products: result.products || [],
+      keywordResults: result.keywordResults || {},
+      productsPerKeyword: perKeyword
+    });
+  } catch (error) {
+    console.error('❌ Deep Fetch error:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: 'Deep Fetch failed',
       error: error.message
     });
   }
@@ -1151,6 +1673,146 @@ app.get('/api/debug/connection', async (req, res) => {
   } catch (error) {
     if (client) await client.end();
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// ============================================================================
+// eBay Widget Proxy Endpoints
+// These endpoints proxy requests from ebay-items-react-widget to the eBay Browse API
+// The widget sends POST requests and expects raw eBay API responses
+// ============================================================================
+
+/**
+ * POST /search - Keyword search proxy for ebay-items-react-widget
+ * Request body: { searchTerm, limit, sort, marketplaceId, charityIds, searchURL }
+ * Returns: Raw eBay Browse API response (itemSummaries, total, offset, prev, next)
+ */
+app.post('/search', async (req, res) => {
+  try {
+    const { searchTerm, limit = 50, sort, marketplaceId = 'EBAY_US', charityIds, searchURL } = req.body;
+    
+    console.log('\n🔍 eBay Widget Search Request:', { searchTerm, limit, sort, marketplaceId, searchURL: searchURL ? 'provided' : 'none' });
+
+    const token = await getAccessToken();
+    const baseUrl = process.env.EBAY_SANDBOX === 'true' 
+      ? 'https://api.sandbox.ebay.com' 
+      : 'https://api.ebay.com';
+
+    let fetchUrl;
+    
+    if (searchURL) {
+      // Pagination: widget provides the full URL from prev/next
+      fetchUrl = searchURL;
+    } else {
+      // New search: build the URL
+      const params = new URLSearchParams({
+        q: searchTerm || '',
+        limit: Math.min(limit, 200).toString(),
+      });
+      if (sort && sort !== '-') {
+        params.append('sort', sort);
+      }
+      if (charityIds) {
+        params.append('charity_ids', charityIds);
+      }
+      fetchUrl = `${baseUrl}/buy/browse/v1/item_summary/search?${params.toString()}`;
+    }
+
+    console.log(`   Fetching: ${fetchUrl}`);
+
+    const campaignId = process.env.EBAY_CAMPAIGN_ID || '';
+    const response = await fetch(fetchUrl, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': marketplaceId,
+        'X-EBAY-C-ENDUSERCTX': `affiliateCampaignId=${campaignId},affiliateReferenceId=moodscout`,
+      },
+    });
+
+    const data = await response.json();
+    
+    if (!response.ok) {
+      console.error('❌ eBay Widget Search Error:', data);
+      return res.status(response.status).json(data);
+    }
+
+    console.log(`   ✅ Found ${data.total || 0} results, returning ${data.itemSummaries?.length || 0} items`);
+    res.json(data);
+  } catch (error) {
+    console.error('❌ eBay Widget Search Error:', error.message);
+    res.status(500).json({ errors: [{ message: error.message }] });
+  }
+});
+
+/**
+ * POST /search_by_image - Image search proxy for ebay-items-react-widget
+ * Request body: { imageData (base64), limit, sort, marketplaceId, charityIds, searchURL }
+ * Returns: Raw eBay Browse API response
+ */
+app.post('/search_by_image', async (req, res) => {
+  try {
+    const { imageData, limit = 50, sort, marketplaceId = 'EBAY_US', charityIds, searchURL } = req.body;
+
+    console.log('\n📷 eBay Widget Image Search Request:', { hasImage: !!imageData, limit, sort });
+
+    const token = await getAccessToken();
+    const baseUrl = process.env.EBAY_SANDBOX === 'true'
+      ? 'https://api.sandbox.ebay.com'
+      : 'https://api.ebay.com';
+
+    let fetchUrl;
+    let fetchOptions;
+
+    if (searchURL) {
+      // Pagination
+      fetchUrl = searchURL;
+      fetchOptions = {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': marketplaceId,
+          'X-EBAY-C-ENDUSERCTX': `affiliateCampaignId=${process.env.EBAY_CAMPAIGN_ID || ''},affiliateReferenceId=moodscout`,
+        },
+        body: JSON.stringify({ image: imageData }),
+      };
+    } else {
+      const params = new URLSearchParams({ limit: Math.min(limit, 200).toString() });
+      if (sort && sort !== '-') {
+        params.append('sort', sort);
+      }
+      if (charityIds) {
+        params.append('charity_ids', charityIds);
+      }
+      fetchUrl = `${baseUrl}/buy/browse/v1/item_summary/search_by_image?${params.toString()}`;
+      fetchOptions = {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': marketplaceId,
+          'X-EBAY-C-ENDUSERCTX': `affiliateCampaignId=${process.env.EBAY_CAMPAIGN_ID || ''},affiliateReferenceId=moodscout`,
+        },
+        body: JSON.stringify({ image: imageData }),
+      };
+    }
+
+    console.log(`   Fetching: ${fetchUrl}`);
+    const response = await fetch(fetchUrl, fetchOptions);
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error('❌ eBay Widget Image Search Error:', data);
+      return res.status(response.status).json(data);
+    }
+
+    console.log(`   ✅ Found ${data.total || 0} results, returning ${data.itemSummaries?.length || 0} items`);
+    res.json(data);
+  } catch (error) {
+    console.error('❌ eBay Widget Image Search Error:', error.message);
+    res.status(500).json({ errors: [{ message: error.message }] });
   }
 });
 

@@ -32,10 +32,8 @@ async function getBrowser() {
       const chromium = require('@sparticuz/chromium');
       const puppeteer = require('puppeteer-core');
       
-      // Configure Chromium for serverless (if method exists)
-      if (typeof chromium.setGraphicsMode === 'function') {
-        chromium.setGraphicsMode(false);
-      }
+      // Set Chromium path explicitly for Vercel
+      chromium.setGraphicsMode = chromium.setGraphicsMode || (() => {});
       
       // Get executable path
       const executablePath = await chromium.executablePath();
@@ -59,9 +57,6 @@ async function getBrowser() {
           '--disable-background-timer-throttling',
           '--disable-backgrounding-occluded-windows',
           '--disable-renderer-backgrounding',
-          '--disable-extensions',
-          '--disable-plugins',
-          '--disable-images',
         ],
         defaultViewport: chromium.defaultViewport,
         executablePath: executablePath,
@@ -74,15 +69,7 @@ async function getBrowser() {
       console.error('❌ Failed to launch browser on Vercel:', error);
       console.error('Error details:', error.message);
       console.error('Stack:', error.stack);
-      
-      // Provide a more helpful error message
-      const helpfulError = new Error(
-        `Browser launch failed on Vercel. This is a known issue with Chromium on serverless platforms. ` +
-        `For Pinterest URLs, the fast scraping method (no browser) should be used instead. ` +
-        `Original error: ${error.message}`
-      );
-      helpfulError.originalError = error;
-      throw helpfulError;
+      throw error;
     }
   } else {
     // Local development: Use full puppeteer

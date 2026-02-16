@@ -498,13 +498,13 @@ async function scrapePinterestBoardFast(inputUrl, maxImages = 16) {
     let methodUsed = 'json';
     
     try {
-      imageUrls = await extractPinterestImagesFast(url, maxImages * 2);
+      imageUrls = await extractPinterestImagesFast(url, maxImages * 3);
     } catch (fastError) {
       console.log(`   ⚠️ Fast JSON method blocked. Trying alternatives...`);
       
       // Try RSS fallback
       try {
-        imageUrls = await extractPinterestImagesRSS(url, maxImages * 2);
+        imageUrls = await extractPinterestImagesRSS(url, maxImages * 3);
         methodUsed = 'rss';
       } catch (rssError) {
         console.log(`   ⚠️ RSS method also failed. All fast methods exhausted.`);
@@ -512,34 +512,20 @@ async function scrapePinterestBoardFast(inputUrl, maxImages = 16) {
       }
     }
     
-    // Randomize and limit
-    if (imageUrls.length > maxImages) {
-      console.log(`   🎲 Randomizing ${imageUrls.length} URLs and selecting ${maxImages}...`);
-      imageUrls = shuffleArray(imageUrls).slice(0, maxImages);
-    }
+    // Don't randomize yet - we need to ensure we get enough valid images first
+    console.log(`   📥 Found ${imageUrls.length} image URLs, attempting to download...`);
     
     // Download images in parallel
-    console.log(`   💾 Downloading ${imageUrls.length} images...`);
+    console.log(`   💾 Downloading images...`);
     
     const downloadPromises = imageUrls.map(async (imageUrl, i) => {
       const buffer = await downloadImageToBuffer(imageUrl);
       
       if (buffer) {
-        const filename = `image_${String(i).padStart(3, '0')}.jpg`;
-        
-        // For local development, also save to disk
-        if (!isVercel()) {
-          const savePath = path.join(boardDir, filename);
-          fs.writeFileSync(savePath, buffer);
-        }
-        
         return {
           index: i + 1,
-          filename: filename,
           buffer: buffer,
           url: imageUrl,
-          path: path.join('pinterest_downloads', boardName, filename),
-          localUrl: `/pinterest_downloads/${boardName}/${filename}`,
         };
       }
       return null;
@@ -548,14 +534,43 @@ async function scrapePinterestBoardFast(inputUrl, maxImages = 16) {
     const results = await Promise.all(downloadPromises);
     const validImages = results.filter(img => img !== null);
     
-    console.log(`   ✅ Fast method: Successfully downloaded ${validImages.length} images (via ${methodUsed})`);
+    console.log(`   ✅ Successfully downloaded ${validImages.length} out of ${imageUrls.length} images`);
+    
+    // Now randomize and limit to maxImages
+    let finalImages = validImages;
+    if (validImages.length > maxImages) {
+      console.log(`   🎲 Randomizing and selecting ${maxImages} images...`);
+      finalImages = shuffleArray(validImages).slice(0, maxImages);
+    }
+    
+    // Add filename and path information
+    const imagesWithMetadata = finalImages.map((img, i) => {
+      const filename = `image_${String(i).padStart(3, '0')}.jpg`;
+      
+      // For local development, also save to disk
+      if (!isVercel()) {
+        const savePath = path.join(boardDir, filename);
+        fs.writeFileSync(savePath, img.buffer);
+      }
+      
+      return {
+        index: i + 1,
+        filename: filename,
+        buffer: img.buffer,
+        url: img.url,
+        path: path.join('pinterest_downloads', boardName, filename),
+        localUrl: `/pinterest_downloads/${boardName}/${filename}`,
+      };
+    });
+    
+    console.log(`   ✅ Fast method: Successfully downloaded ${imagesWithMetadata.length} images (via ${methodUsed})`);
     
     return {
       success: true,
       board_name: boardName,
       board_dir: boardDir,
-      total_images: validImages.length,
-      images: validImages,
+      total_images: imagesWithMetadata.length,
+      images: imagesWithMetadata,
       method: `fast-${methodUsed}`, // Indicate which method was used
     };
     
@@ -790,34 +805,20 @@ async function scrapePinterestBoardPuppeteer(inputUrl, maxImages = 16) {
       throw new Error('No images found in board. The board may be empty or the page structure has changed.');
     }
     
-    // If more than maxImages, randomize and take maxImages
-    if (imageUrls.length > maxImages) {
-      console.log(`   🎲 Randomizing ${imageUrls.length} URLs and selecting ${maxImages}...`);
-      imageUrls = shuffleArray(imageUrls).slice(0, maxImages);
-    }
+    // If more than maxImages found, don't limit yet - download all and then select
+    console.log(`   📥 Found ${imageUrls.length} image URLs, attempting to download...`);
     
     // Download images in parallel for speed (in-memory)
-    console.log(`   💾 Downloading ${Math.min(imageUrls.length, maxImages)} images...`);
+    console.log(`   💾 Downloading images...`);
     
-    const downloadPromises = imageUrls.slice(0, maxImages).map(async (imageUrl, i) => {
+    const downloadPromises = imageUrls.map(async (imageUrl, i) => {
       const buffer = await downloadImageToBuffer(imageUrl);
       
       if (buffer) {
-        const filename = `image_${String(i).padStart(3, '0')}.jpg`;
-        
-        // For local development, also save to disk
-        if (!isVercel()) {
-          const savePath = path.join(boardDir, filename);
-          fs.writeFileSync(savePath, buffer);
-        }
-        
         return {
           index: i + 1,
-          filename: filename,
-          buffer: buffer,  // In-memory buffer for Vercel
+          buffer: buffer,
           url: imageUrl,
-          path: path.join('pinterest_downloads', boardName, filename),
-          localUrl: `/pinterest_downloads/${boardName}/${filename}`,
         };
       }
       return null;
@@ -826,14 +827,43 @@ async function scrapePinterestBoardPuppeteer(inputUrl, maxImages = 16) {
     const results = await Promise.all(downloadPromises);
     const validImages = results.filter(img => img !== null);
     
-    console.log(`   ✅ Successfully downloaded ${validImages.length} images`);
+    console.log(`   ✅ Successfully downloaded ${validImages.length} out of ${imageUrls.length} images`);
+    
+    // Now randomize and limit to maxImages
+    let finalImages = validImages;
+    if (validImages.length > maxImages) {
+      console.log(`   🎲 Randomizing and selecting ${maxImages} images...`);
+      finalImages = shuffleArray(validImages).slice(0, maxImages);
+    }
+    
+    // Add filename and path information
+    const imagesWithMetadata = finalImages.map((img, i) => {
+      const filename = `image_${String(i).padStart(3, '0')}.jpg`;
+      
+      // For local development, also save to disk
+      if (!isVercel()) {
+        const savePath = path.join(boardDir, filename);
+        fs.writeFileSync(savePath, img.buffer);
+      }
+      
+      return {
+        index: i + 1,
+        filename: filename,
+        buffer: img.buffer,
+        url: img.url,
+        path: path.join('pinterest_downloads', boardName, filename),
+        localUrl: `/pinterest_downloads/${boardName}/${filename}`,
+      };
+    });
+    
+    console.log(`   ✅ Successfully processed ${imagesWithMetadata.length} images`);
     
     return {
       success: true,
       board_name: boardName,
       board_dir: boardDir,
-      total_images: validImages.length,
-      images: validImages,
+      total_images: imagesWithMetadata.length,
+      images: imagesWithMetadata,
     };
     
   } catch (error) {

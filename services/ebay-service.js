@@ -85,6 +85,38 @@ async function getAccessToken() {
 }
 
 /**
+ * Generate eBay Partner Network affiliate URL
+ * @param {string} itemUrl - Original eBay item URL
+ * @param {string} itemId - eBay item ID (may be versioned like "v1|123456|789")
+ * @returns {string} Affiliate URL with campaign tracking
+ */
+function generateAffiliateUrl(itemUrl, itemId) {
+  const campaignId = process.env.EBAY_CAMPAIGN_ID;
+  
+  // If no campaign ID is set, return original URL
+  if (!campaignId) {
+    console.log('   ⚠️ No EBAY_CAMPAIGN_ID set - using standard URLs');
+    return itemUrl;
+  }
+
+  // Extract numeric item ID from versioned format
+  // eBay sometimes returns IDs like "v1|317368199493|615915272291"
+  // We need just the numeric part (middle segment)
+  let cleanItemId = itemId;
+  if (itemId && itemId.includes('|')) {
+    const parts = itemId.split('|');
+    // Use the middle part which is the actual item ID
+    cleanItemId = parts[1] || parts[0];
+  }
+
+  // eBay Partner Network (EPN) affiliate link format
+  // Format: https://www.ebay.com/itm/ITEM_ID?mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=CAMPAIGN_ID&toolid=10001&mkevt=1
+  const affiliateUrl = `https://www.ebay.com/itm/${cleanItemId}?mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=${campaignId}&customid=moodscout&toolid=10001&mkevt=1`;
+  
+  return affiliateUrl;
+}
+
+/**
  * Search eBay using Browse API
  * @param {string} query - Search query (keywords)
  * @param {number} limit - Maximum number of results (default: 10, max: 200)
@@ -127,7 +159,8 @@ async function searchEbay(query, limit = 10, options = {}) {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
         'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', // US marketplace
-        'X-EBAY-C-ENDUSERCTX': 'affiliateCampaignId=<ePNCampaignId>,affiliateReferenceId=<referenceId>',
+        // eBay Partner Network affiliate tracking - uses campaign ID from environment
+        'X-EBAY-C-ENDUSERCTX': `affiliateCampaignId=${process.env.EBAY_CAMPAIGN_ID || ''},affiliateReferenceId=moodscout`,
       },
     });
 
@@ -189,10 +222,20 @@ async function searchEbay(query, limit = 10, options = {}) {
         console.log(`   Final imageUrl: ${imageUrl || 'NO IMAGE - using placeholder'}`);
       }
       
+      // Generate affiliate URL for this product
+      const affiliateUrl = generateAffiliateUrl(item.itemWebUrl, item.itemId);
+      
+      // Debug log affiliate URL for first 3 products
+      if (index < 3) {
+        console.log(`   Original URL: ${item.itemWebUrl?.substring(0, 80)}...`);
+        console.log(`   Affiliate URL: ${affiliateUrl?.substring(0, 80)}...`);
+      }
+      
       return {
         id: item.itemId,
         name: item.title,
-        url: item.itemWebUrl,
+        // Use generated affiliate URL
+        url: affiliateUrl,
         image: imageUrl || NO_IMAGE_PLACEHOLDER, // Use placeholder if no image
         price: item.price ? `${item.price.currency} ${item.price.value}` : null,
         priceValue: item.price?.value ? parseFloat(item.price.value) : null,
@@ -346,7 +389,8 @@ async function getItemDetails(itemId) {
       images: item.additionalImages?.map(img => img.imageUrl) || [],
       condition: item.condition,
       seller: item.seller?.username,
-      url: item.itemWebUrl,
+      // Generate affiliate URL
+      url: generateAffiliateUrl(item.itemWebUrl, item.itemId),
     };
   } catch (error) {
     console.error(`   ❌ Failed to get item details: ${error.message}`);
