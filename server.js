@@ -72,12 +72,28 @@ app.use('/pinterest_downloads', express.static('pinterest_downloads'));
 
 // Create a new database client for each request (better for serverless)
 const getClient = async () => {
-  const client = new Client({
-    connectionString: process.env.DB_CONNECTION_STRING,
-    ssl: {
-      rejectUnauthorized: false
-    },
-  });
+  let config = {};
+
+  // Option 1: Use connection string if provided (Neon PostgreSQL)
+  if (process.env.DB_CONNECTION_STRING && process.env.DB_CONNECTION_STRING.trim()) {
+    config.connectionString = process.env.DB_CONNECTION_STRING;
+    // Neon requires SSL
+    config.ssl = { rejectUnauthorized: false };
+  } else {
+    // Option 2: Build from individual variables (local development)
+    config.user = process.env.DB_USER || 'postgres';
+    config.password = process.env.DB_PASSWORD || 'postgres';
+    config.host = process.env.DB_HOST || 'localhost';
+    config.port = parseInt(process.env.DB_PORT || '5432');
+    config.database = process.env.DB_NAME || 'my_app_db';
+    
+    // Only use SSL for non-localhost connections
+    if (config.host !== 'localhost' && config.host !== '127.0.0.1') {
+      config.ssl = { rejectUnauthorized: false };
+    }
+  }
+
+  const client = new Client(config);
   await client.connect();
   return client;
 };
@@ -1309,10 +1325,11 @@ app.post('/api/product/relevance', async (req, res) => {
  * Body:
  * - keywords: string[] (AI-generated keywords)
  * - productsPerKeyword: number (4, 8, 12, 20)
+ * - analysis: object (optional) - Contains category, theme, contents[], color_palette[] for scoring
  */
 app.post('/api/search/deep-fetch', async (req, res) => {
   try {
-    const { keywords, productsPerKeyword } = req.body || {};
+    const { keywords, productsPerKeyword, analysis } = req.body || {};
 
     if (!Array.isArray(keywords) || keywords.length === 0) {
       return res.status(400).json({
@@ -1332,9 +1349,24 @@ app.post('/api/search/deep-fetch', async (req, res) => {
 
     const result = await searchEbayWithKeywords(keywords, perKeyword);
 
+    // ✅ FIX 1: Calculate relevance scores for new products if analysis is provided
+    let scoredProducts = result.products || [];
+    if (analysis && (analysis.contents || analysis.color_palette)) {
+      console.log(`   🎯 Calculating relevance scores for ${scoredProducts.length} products...`);
+      scoredProducts = scoredProducts.map(product => {
+        const scoring = calculateProductScore(product, analysis);
+        return {
+          ...product,
+          match_score: scoring.finalScore,
+          score_breakdown: scoring.breakdown
+        };
+      });
+      console.log(`   ✅ Relevance scores calculated and applied`);
+    }
+
     return res.status(200).json({
       success: result.success,
-      products: result.products || [],
+      products: scoredProducts,
       keywordResults: result.keywordResults || {},
       productsPerKeyword: perKeyword
     });
@@ -1813,6 +1845,40 @@ app.post('/search_by_image', async (req, res) => {
   } catch (error) {
     console.error('❌ eBay Widget Image Search Error:', error.message);
     res.status(500).json({ errors: [{ message: error.message }] });
+  }
+});
+
+// ============================================================================
+// AUTH + ADMIN + REFERRAL ROUTES (Additive — does NOT touch existing endpoints)
+// ============================================================================
+const createAuthRoutes = require('./routes/auth');
+const createAdminRoutes = require('./routes/admin');
+const createReferralRoutes = require('./routes/referral');
+
+app.use('/api/auth', createAuthRoutes(getClient));
+app.use('/api/admin', createAdminRoutes(getClient));
+app.use('/api/referral', createReferralRoutes(getClient));
+
+// ─── Database Migration Endpoint (run once to create referral tables) ─────
+app.post('/api/admin/migrate-referral', async (req, res) => {
+  // Quick auth check — reuse admin header
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Admin ')) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
+  const client = await getClient();
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const sql = fs.readFileSync(path.join(__dirname, 'database', 'referral-schema.sql'), 'utf8');
+    await client.query(sql);
+    console.log('✅ Referral system tables created/updated');
+    res.json({ success: true, message: 'Referral system tables created successfully' });
+  } catch (error) {
+    console.error('❌ Migration error:', error.message);
+    res.status(500).json({ error: error.message });
+  } finally {
+    await client.end();
   }
 });
 

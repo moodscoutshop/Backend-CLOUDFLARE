@@ -934,9 +934,23 @@ async function scrapePinterestBoard(inputUrl, maxImages = 16) {
     console.log(`   Falling back to Puppeteer (local only)...`);
   }
   
+  // ✅ FIX 2: Puppeteer scraping with automatic retry fallback
   // Fall back to Puppeteer method (local development only)
   console.log('\n🌐 Using PUPPETEER scraping method (browser-based)...');
-  const puppeteerResult = await scrapePinterestBoardPuppeteer(inputUrl, maxImages);
+  let puppeteerResult = await scrapePinterestBoardPuppeteer(inputUrl, maxImages);
+  
+  // If first attempt failed, retry once with fresh page instance
+  if (!puppeteerResult.success && puppeteerResult.error) {
+    console.log(`\n⚠️ First Puppeteer attempt failed: ${puppeteerResult.error}`);
+    console.log(`🔄 Retrying Puppeteer scraping with fresh page instance...`);
+    puppeteerResult = await scrapePinterestBoardPuppeteer(inputUrl, maxImages);
+    if (puppeteerResult.success) {
+      console.log(`✅ Retry succeeded! Got ${puppeteerResult.images.length} images`);
+    } else {
+      console.log(`❌ Retry also failed: ${puppeteerResult.error}`);
+    }
+  }
+  
   puppeteerResult.method = 'puppeteer';
   return puppeteerResult;
 }
