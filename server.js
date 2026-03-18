@@ -1,11 +1,12 @@
 const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
-const { Client } = require('pg');
+const { Pool } = require('pg');
 const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
 const fetch = require('node-fetch');
+const dataCache = require('./services/cache-service');
 
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
@@ -70,43 +71,75 @@ app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 // Serve static files from pinterest_downloads directory
 app.use('/pinterest_downloads', express.static('pinterest_downloads'));
 
-// Create a new database client for each request (better for serverless)
-const getClient = async () => {
+// ============================================================================
+// DATABASE CONNECTION POOL + IN-MEMORY CACHE
+// ============================================================================
+// Uses a shared pg.Pool instead of per-request Client connections.
+// Eliminates TCP/SSL handshake overhead on every request (critical for Neon).
+// getClient() returns a pool client whose .end() calls .release() for
+// backward compatibility with all existing route code.
+// ============================================================================
+const poolConfig = (() => {
   let config = {};
-
-  // Option 1: Use connection string if provided (Neon PostgreSQL)
   if (process.env.DB_CONNECTION_STRING && process.env.DB_CONNECTION_STRING.trim()) {
     config.connectionString = process.env.DB_CONNECTION_STRING;
-    // Neon requires SSL
     config.ssl = { rejectUnauthorized: false };
   } else {
-    // Option 2: Build from individual variables (local development)
     config.user = process.env.DB_USER || 'postgres';
     config.password = process.env.DB_PASSWORD || 'postgres';
     config.host = process.env.DB_HOST || 'localhost';
     config.port = parseInt(process.env.DB_PORT || '5432');
     config.database = process.env.DB_NAME || 'my_app_db';
-    
-    // Only use SSL for non-localhost connections
     if (config.host !== 'localhost' && config.host !== '127.0.0.1') {
       config.ssl = { rejectUnauthorized: false };
     }
   }
+  config.max = 10;                // max pooled connections
+  config.idleTimeoutMillis = 30000; // close idle connections after 30s
+  config.connectionTimeoutMillis = 10000;
+  return config;
+})();
 
-  const client = new Client(config);
-  await client.connect();
-  return client;
+const pool = new Pool(poolConfig);
+
+// Bind the cache to the pool so it can do background writes
+dataCache.init(pool);
+
+/**
+ * Get a database client from the pool.
+ * Returns a lightweight wrapper so existing route code (try/finally { await client.end() })
+ * keeps working — wrapper.end() calls pgClient.release() once.
+ *
+ * Crucially, we do NOT mutate pgClient.end itself.  pg-pool calls pgClient.end()
+ * internally during idle-timeout cleanup to close the TCP connection; if we had
+ * replaced that method with release(), the pool would double-release and crash.
+ */
+const getClient = async () => {
+  const pgClient = await pool.connect();
+  let released = false;
+  return {
+    query: (...args) => pgClient.query(...args),
+    end: () => {
+      if (!released) {
+        released = true;
+        pgClient.release();
+      }
+    },
+  };
 };
 
-// Test database connection
+// Test database connection + warm the cache
 let connectionTested = false;
 const testConnection = async () => {
   if (connectionTested) return;
   try {
-    const client = await getClient();
-    console.log('✅ Connected to PostgreSQL database: neondb');
+    const res = await pool.query('SELECT 1');
+    console.log('✅ Connected to PostgreSQL database: neondb (pooled)');
     connectionTested = true;
-    await client.end();
+
+    // Warm the in-memory cache with creator codes & system settings
+    await dataCache.warmup(pool);
+    dataCache.startAutoRefresh(); // refresh every 5 min
   } catch (err) {
     console.error('❌ Error connecting to PostgreSQL:', err.message);
   }

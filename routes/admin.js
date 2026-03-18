@@ -24,6 +24,7 @@ const express = require('express');
 const { verifyAdmin } = require('../middleware/verifyAdmin');
 const referralService = require('../services/referral-service');
 const epnService = require('../services/epn-service');
+const dataCache = require('../services/cache-service');
 
 const router = express.Router();
 
@@ -194,11 +195,14 @@ function createAdminRoutes(getClient) {
   });
 
   // ─── Clear Cache ────────────────────────────────────────────────
-  router.post('/cache/clear', (req, res) => {
-    // Clear any in-memory caches. Currently just a placeholder
-    // that can be extended as caching is added.
-    console.log('🧹 Admin triggered cache clear');
-    res.json({ cleared: true, message: 'Cache cleared successfully' });
+  router.post('/cache/clear', async (req, res) => {
+    console.log('🧹 Admin triggered cache clear — refreshing data cache');
+    try {
+      await dataCache.warmup();
+      res.json({ cleared: true, message: 'Data cache refreshed from database' });
+    } catch (err) {
+      res.json({ cleared: false, message: 'Cache warmup failed: ' + err.message });
+    }
   });
 
   // ─── Logs Viewer ────────────────────────────────────────────────
@@ -422,6 +426,8 @@ function createAdminRoutes(getClient) {
         value: String(value),
         adminUsername: req.admin?.username || 'admin',
       });
+      // Sync the updated setting into cache
+      dataCache.updateSetting(key, String(value));
       res.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Update setting error:', error.message);

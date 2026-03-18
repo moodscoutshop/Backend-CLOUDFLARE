@@ -25,6 +25,7 @@
 const express = require('express');
 const { verifyFirebaseUser, requireFirebaseUser } = require('../middleware/verifyFirebaseUser');
 const referralService = require('../services/referral-service');
+const dataCache = require('../services/cache-service');
 
 const router = express.Router();
 
@@ -104,32 +105,40 @@ function createReferralRoutes(getClient) {
   /**
    * Mark first-time referral modal as seen.
    * Body: { cookieUserId? }
+   * Responds immediately; DB write happens asynchronously.
    */
   router.post('/modal-seen', verifyFirebaseUser, async (req, res) => {
-    const client = await getClient();
     try {
       const { cookieUserId } = req.body;
 
-      let userId = null;
-      if (req.user) {
-        const userResult = await client.query(
-          'SELECT id FROM users WHERE firebase_uid = $1',
-          [req.user.uid]
-        );
-        userId = userResult.rows[0]?.id;
-      }
-
-      await referralService.markModalSeen(client, {
-        userId,
-        cookieUserId: userId ? null : cookieUserId,
-      });
-
+      // Respond immediately — non-critical write
       res.json({ success: true });
+
+      // Async DB write (fire-and-forget)
+      dataCache.asyncWrite(async (pool) => {
+        let userId = null;
+        if (req.user) {
+          const userResult = await pool.query(
+            'SELECT id FROM users WHERE firebase_uid = $1',
+            [req.user.uid]
+          );
+          userId = userResult.rows[0]?.id;
+        }
+        const client = await pool.connect();
+        try {
+          await referralService.markModalSeen(client, {
+            userId,
+            cookieUserId: userId ? null : cookieUserId,
+          });
+        } finally {
+          client.release();
+        }
+      });
     } catch (error) {
       console.error('❌ Mark modal seen error:', error.message);
-      res.status(500).json({ error: 'Failed to mark modal seen' });
-    } finally {
-      await client.end();
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to mark modal seen' });
+      }
     }
   });
 
@@ -163,17 +172,28 @@ function createReferralRoutes(getClient) {
 
   /**
    * Verify a referral code exists and is active.
+   * Served from in-memory cache — zero database queries.
+   * Falls back to DB if cache is not ready yet.
    */
   router.get('/verify/:code', async (req, res) => {
-    const client = await getClient();
     try {
-      const result = await referralService.verifyReferralCode(client, req.params.code);
-      res.json(result);
+      // Try cache first (instant, no DB)
+      if (dataCache.isReady) {
+        const result = dataCache.verifyCode(req.params.code);
+        return res.json(result);
+      }
+
+      // Fallback to DB if cache not warmed yet
+      const client = await getClient();
+      try {
+        const result = await referralService.verifyReferralCode(client, req.params.code);
+        res.json(result);
+      } finally {
+        await client.end();
+      }
     } catch (error) {
       console.error('❌ Verify referral code error:', error.message);
       res.status(500).json({ error: 'Failed to verify referral code' });
-    } finally {
-      await client.end();
     }
   });
 
@@ -301,6 +321,22 @@ function createReferralRoutes(getClient) {
         userId: req.dbUser.id,
         referralCode,
       });
+
+      // Update the cache so future verifyCode calls see it instantly
+      const userResult = await client.query(
+        'SELECT display_name, email FROM users WHERE id = $1',
+        [req.dbUser.id]
+      );
+      const u = userResult.rows[0];
+      if (u) {
+        dataCache.setCreatorCode(result.referral_code, {
+          userId: req.dbUser.id,
+          displayName: u.display_name,
+          email: u.email,
+          isActive: true,
+        });
+      }
+
       res.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Set creator code error:', error.message);
@@ -455,9 +491,14 @@ function createReferralRoutes(getClient) {
         creatorCode = await referralService.getCreatorReferralCode(client, user.id);
       }
 
-      // Include system cooldown setting so frontend can display dynamically
-      const systemSettings = await referralService.getSystemSettings(client);
-      const cooldownDays = parseInt(systemSettings.referral_code_cooldown_days) || 90;
+      // Use cached system settings when available (no extra DB query)
+      let cooldownDays = 90;
+      if (dataCache.isReady) {
+        cooldownDays = parseInt(dataCache.getSetting('referral_code_cooldown_days')) || 90;
+      } else {
+        const systemSettings = await referralService.getSystemSettings(client);
+        cooldownDays = parseInt(systemSettings.referral_code_cooldown_days?.value) || 90;
+      }
 
       res.json({
         user: {
