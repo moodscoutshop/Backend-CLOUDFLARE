@@ -13,9 +13,10 @@ const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRele
 const { createGridFromDirectory, createImageGridFromBuffers, isVercel } = require('./services/image-grid-service');
 const { scoreAndRankProducts, calculateProductScore } = require('./services/scoring-service');
 const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-scraper');
+const scrapeWithRetry = require('./services/scrapeWithRetry');
 
 // ============================================================================
-// ZART SCRAPER 
+// ZART SCRAP
 // ============================================================================
 // const { 
 //   searchZart, 
@@ -235,7 +236,7 @@ app.get('/api/search/stream', async (req, res) => {
       
       // Step 1: Scrape Pinterest (returns buffers for in-memory processing)
       sendProgress(res, 'pinterest', 5, 'Launching browser...');
-      const scrapeResult = await scrapePinterestBoard(query, 16);
+      const scrapeResult = await scrapeWithRetry(scrapePinterestBoard, [query, 16]);
       sendProgress(res, 'pinterest', 20, `Downloaded ${scrapeResult.total_images} images`);
       
       if (!scrapeResult.success || scrapeResult.images.length === 0) {
@@ -1586,7 +1587,7 @@ app.post('/api/unified-search', async (req, res) => {
     
     if (isPinterest) {
       // Pinterest flow
-      const scrapeResult = await scrapePinterestBoard(query, 16);
+      const scrapeResult = await scrapeWithRetry(scrapePinterestBoard, [query, 16]);
       
       if (!scrapeResult.success) {
         return res.status(500).json({ success: false, message: 'Failed to scrape Pinterest' });
