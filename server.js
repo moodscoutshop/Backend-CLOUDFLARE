@@ -4,9 +4,13 @@ const bodyParser = require('body-parser');
 const { Pool } = require('pg');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 require('dotenv').config();
 const fetch = require('node-fetch');
 const dataCache = require('./services/cache-service');
+const { PLANS } = require('./config/plans.config');
+const { getRequestContext } = require('./middleware/requestContext');
+const SubscriptionService = require('./services/subscription-service');
 
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
@@ -129,6 +133,8 @@ const getClient = async () => {
   };
 };
 
+const subscriptionService = new SubscriptionService(getClient);
+
 // Test database connection + warm the cache
 let connectionTested = false;
 const testConnection = async () => {
@@ -175,6 +181,161 @@ function sendProgress(res, phase, progress, subStep, extra = {}) {
   });
 }
 
+function buildLimitReachedPayload() {
+  return {
+    success: false,
+    code: 'LIMIT_REACHED',
+    upgradeRequired: true,
+    error: 'LIMIT_REACHED',
+    message: `You have reached your ${PLANS.FREE.usageLimit} searches/month limit. Upgrade to continue.`,
+  };
+}
+
+async function enforceShopifySearchAccess(req) {
+  const auth = resolveAuthenticatedShop(req, { allowWebsite: true });
+  if (!auth.ok) {
+    return {
+      context: { source: 'shopify', shopId: null },
+      allowed: false,
+      usage: null,
+      status: auth.status || 401,
+      response: {
+        success: false,
+        code: 'UNAUTHORIZED_SHOP',
+        message: auth.error || 'Unauthorized shop request',
+      },
+    };
+  }
+
+  if (auth.source === 'website') {
+    return { context: { source: 'website' }, allowed: true, usage: null };
+  }
+
+  const shopId = auth.shopId;
+  const usage = await subscriptionService.ensureBillingStatus(shopId);
+
+  if (subscriptionService.isLimitReached(usage)) {
+    return {
+      context,
+      allowed: false,
+      usage,
+      response: buildLimitReachedPayload(),
+    };
+  }
+
+  return {
+    context: { source: 'shopify', shopId },
+    allowed: true,
+    usage,
+  };
+}
+
+async function recordShopifySearchUsage(access) {
+  if (!access || access.context?.source !== 'shopify') {
+    return;
+  }
+  try {
+    await subscriptionService.incrementUsage(access.context.shopId);
+  } catch (error) {
+    console.warn(`[Subscription] Usage tracking skipped for ${access.context.shopId}: ${error.message}`);
+  }
+}
+
+function hasValidInternalToken(req) {
+  const expected = process.env.MOODSCOUT_INTERNAL_API_TOKEN;
+  if (!expected) {
+    return false;
+  }
+
+  const incoming = String(req.headers['x-moodscout-internal-token'] || '').trim();
+  return incoming && incoming === expected;
+}
+
+function getRawRequestedShop(req) {
+  const fromHeader = String(
+    req.headers['x-shopify-shop-domain'] ||
+    req.headers['x-shop-domain'] ||
+    req.headers['x-shop-domain-id'] ||
+    ''
+  ).trim();
+  const fromQuery = String(req.query?.shopDomain || req.query?.shop || '').trim();
+  const fromBody = String(req.body?.shopDomain || req.body?.shop || '').trim();
+  return fromHeader || fromQuery || fromBody || '';
+}
+
+function verifySignedShopHeaders(req) {
+  const expectedToken = process.env.MOODSCOUT_INTERNAL_API_TOKEN;
+  const shopDomain = String(req.headers['x-moodscout-shop-domain'] || '').trim();
+  const timestamp = String(req.headers['x-moodscout-shop-ts'] || '').trim();
+  const signature = String(req.headers['x-moodscout-shop-sig'] || '').trim();
+  const hasSignedHeaders = !!(shopDomain || timestamp || signature);
+
+  if (!hasSignedHeaders) {
+    return { hasSignedHeaders: false, valid: false, shopDomain: null, reason: null };
+  }
+
+  if (!expectedToken) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Internal token not configured' };
+  }
+  if (!hasValidInternalToken(req)) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Invalid internal token' };
+  }
+  if (!shopDomain || !timestamp || !signature) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Missing signed shop headers' };
+  }
+
+  const tsMs = Number(timestamp);
+  if (!Number.isFinite(tsMs)) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Invalid timestamp' };
+  }
+
+  const maxAgeMs = 5 * 60 * 1000;
+  if (Math.abs(Date.now() - tsMs) > maxAgeMs) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Expired signed shop assertion' };
+  }
+
+  const payload = `${shopDomain}:${timestamp}`;
+  const expectedSignature = crypto.createHmac('sha256', expectedToken).update(payload).digest('hex');
+  const incomingSig = Buffer.from(signature, 'hex');
+  const expectedSig = Buffer.from(expectedSignature, 'hex');
+  const sigValid = incomingSig.length === expectedSig.length && crypto.timingSafeEqual(incomingSig, expectedSig);
+
+  if (!sigValid) {
+    return { hasSignedHeaders: true, valid: false, shopDomain: null, reason: 'Invalid signed shop signature' };
+  }
+
+  return { hasSignedHeaders: true, valid: true, shopDomain, reason: null };
+}
+
+function resolveAuthenticatedShop(req, { allowWebsite = false } = {}) {
+  const context = getRequestContext(req);
+  const sessionShop = context.source === 'shopify' ? String(context.shopId || '').trim() : '';
+  const signed = verifySignedShopHeaders(req);
+  const untrustedRequestedShop = getRawRequestedShop(req);
+
+  const authenticatedShop = sessionShop || (signed.valid ? signed.shopDomain : '');
+
+  if (!authenticatedShop) {
+    if (signed.hasSignedHeaders && !signed.valid) {
+      return { ok: false, status: 401, error: signed.reason || 'Unauthorized shop request' };
+    }
+    if (allowWebsite) {
+      return { ok: true, source: 'website', shopId: null };
+    }
+    return { ok: false, status: 401, error: 'Authenticated shop context is required' };
+  }
+
+  if (untrustedRequestedShop && untrustedRequestedShop !== authenticatedShop) {
+    return { ok: false, status: 403, error: 'Shop mismatch: request target does not match authenticated shop' };
+  }
+
+  return {
+    ok: true,
+    source: sessionShop ? 'session' : 'signed-internal',
+    shopId: authenticatedShop,
+  };
+}
+
 // ============================================================================
 // SSE STREAMING SEARCH ENDPOINT
 // ============================================================================
@@ -190,6 +351,11 @@ app.get('/api/search/stream', async (req, res) => {
   console.log('🔄 SSE Stream Search initiated');
   console.log('='.repeat(60));
   console.log(`Query: ${query}`);
+
+  const access = await enforceShopifySearchAccess(req);
+  if (!access.allowed) {
+    return res.status(access.status || 429).json(access.response);
+  }
   
   // Set SSE headers
   res.setHeader('Content-Type', 'text/event-stream');
@@ -592,6 +758,7 @@ app.get('/api/search/stream', async (req, res) => {
       }
       
       // Send completion
+      await recordShopifySearchUsage(access);
       sendProgress(res, 'complete', 100, 'Search complete!');
       const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
       sendSSE(res, 'complete', {
@@ -809,6 +976,7 @@ app.get('/api/search/stream', async (req, res) => {
       }
       
       // Send completion
+      await recordShopifySearchUsage(access);
       sendProgress(res, 'complete', 100, 'Search complete!');
       const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
       sendSSE(res, 'complete', {
@@ -884,6 +1052,11 @@ app.post('/api/search/stream-images', (req, res, next) => {
     sendSSE(res, 'error', { message: 'No valid images. Use JPEG, PNG, WebP or GIF.' });
     res.end();
     return;
+  }
+
+  const access = await enforceShopifySearchAccess(req);
+  if (!access.allowed) {
+    return res.status(access.status || 429).json(access.response);
   }
 
   setSSEHeaders();
@@ -1019,6 +1192,7 @@ app.post('/api/search/stream-images', (req, res, next) => {
       }
     }
 
+    await recordShopifySearchUsage(access);
     sendProgress(res, 'complete', 100, 'Search complete!');
     const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
     sendSSE(res, 'complete', {
@@ -1047,6 +1221,11 @@ app.post('/api/search/from-images', async (req, res) => {
   const startTime = Date.now();
   const { imageUrls, precision } = req.body || {};
   const precisionSearch = precision === true || precision === '1' || precision === 'true';
+
+  const access = await enforceShopifySearchAccess(req);
+  if (!access.allowed) {
+    return res.status(access.status || 429).json(access.response);
+  }
 
   // SSE headers
   res.setHeader('Content-Type', 'text/event-stream');
@@ -1179,6 +1358,7 @@ app.post('/api/search/from-images', async (req, res) => {
       }
     }
 
+    await recordShopifySearchUsage(access);
     sendProgress(res, 'complete', 100, 'Search complete!');
     sendSSE(res, 'complete', {
       success: true, searchType: 'from-images',
@@ -1203,6 +1383,11 @@ app.post('/api/search/from-images', async (req, res) => {
 app.post('/api/search/from-keywords', async (req, res) => {
   const startTime = Date.now();
   const { keywords, analysisData } = req.body || {};
+
+  const access = await enforceShopifySearchAccess(req);
+  if (!access.allowed) {
+    return res.status(access.status || 429).json(access.response);
+  }
 
   // SSE headers
   res.setHeader('Content-Type', 'text/event-stream');
@@ -1277,6 +1462,7 @@ app.post('/api/search/from-keywords', async (req, res) => {
       sendProgress(res, 'search', 95, 'All products scored!');
     }
 
+    await recordShopifySearchUsage(access);
     sendProgress(res, 'complete', 100, 'Search complete!');
     sendSSE(res, 'complete', {
       success: true, searchType: 'from-keywords',
@@ -1411,6 +1597,98 @@ app.post('/api/search/deep-fetch', async (req, res) => {
       message: 'Deep Fetch failed',
       error: error.message
     });
+  }
+});
+
+// ============================================================================
+// SHOPIFY USAGE & BILLING STATE ENDPOINTS
+// ============================================================================
+
+app.get('/api/shopify/usage', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+    const shopDomain = auth.shopId;
+
+    const usage = await subscriptionService.ensureBillingStatus(shopDomain);
+    if (!usage) {
+      return res.status(404).json({ success: false, message: 'Shop not found' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      usage,
+      limits: {
+        freeMonthlyLimit: PLANS.FREE.usageLimit,
+      },
+    });
+  } catch (error) {
+    console.error('❌ Shopify usage read error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch shop usage' });
+  }
+});
+
+app.post('/api/shopify/billing-status', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+    const shopDomain = auth.shopId;
+    const { plan, billingStatus, resetUsage } = req.body || {};
+
+    const usage = await subscriptionService.setBillingState(shopDomain, {
+      plan,
+      billingStatus,
+      resetUsage: !!resetUsage,
+    });
+
+    return res.status(200).json({ success: true, usage });
+  } catch (error) {
+    console.error('❌ Shopify billing status update error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to update billing status' });
+  }
+});
+
+app.post('/api/shopify/usage/increment', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+    const shopDomain = auth.shopId;
+
+    const usage = await subscriptionService.ensureBillingStatus(shopDomain);
+    if (subscriptionService.isLimitReached(usage)) {
+      return res.status(429).json(buildLimitReachedPayload());
+    }
+
+    await subscriptionService.incrementUsage(shopDomain);
+    const updatedUsage = await subscriptionService.getShopUsage(shopDomain);
+
+    return res.status(200).json({ success: true, usage: updatedUsage });
+  } catch (error) {
+    console.error('❌ Shopify usage increment error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to increment usage' });
+  }
+});
+
+app.post('/api/shopify/uninstall-cleanup', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+    const shopDomain = auth.shopId;
+
+    const cleanup = await subscriptionService.cleanupShopData(shopDomain);
+    console.log(`[Shopify uninstall cleanup] ${shopDomain} -> ${JSON.stringify(cleanup)}`);
+    return res.status(200).json({ success: true, cleanup });
+  } catch (error) {
+    console.error('❌ Shopify uninstall cleanup error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to cleanup shop data' });
   }
 });
 
@@ -1576,6 +1854,11 @@ app.delete('/api/waitlist/:email', async (req, res) => {
 app.post('/api/unified-search', async (req, res) => {
   const { query } = req.body;
   console.log('🔄 Legacy unified-search called');
+
+  const access = await enforceShopifySearchAccess(req);
+  if (!access.allowed) {
+    return res.status(access.status || 429).json(access.response);
+  }
   
   // For legacy support, make a non-streaming response
   if (!query || !query.trim()) {
@@ -1624,6 +1907,8 @@ app.post('/api/unified-search', async (req, res) => {
       const ebayResult = await searchEbayWithKeywords(analysis.contents || [], 4); // 4 per keyword, no limit
       const products = ebayResult.products || [];
       const scoredProducts = scoreAndRankProducts(products.map(p => ({ ...p, search_query: p.search_query || combinedQuery })), analysis);
+
+      await recordShopifySearchUsage(access);
       
       return res.status(200).json({
         success: true,
@@ -1661,6 +1946,8 @@ app.post('/api/unified-search', async (req, res) => {
       // eBay Keyword Search (New Implementation)
       const ebayResult = await searchEbay(query, 12);
       const products = ebayResult.products || [];
+
+      await recordShopifySearchUsage(access);
       
       return res.status(200).json({
         success: true,
