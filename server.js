@@ -191,6 +191,11 @@ function buildLimitReachedPayload() {
   };
 }
 
+function isUsageLimitDisabled() {
+  const raw = String(process.env.DISABLE_USAGE_LIMITS || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+}
+
 async function enforceShopifySearchAccess(req) {
   const auth = resolveAuthenticatedShop(req, { allowWebsite: true });
   if (!auth.ok) {
@@ -215,7 +220,7 @@ async function enforceShopifySearchAccess(req) {
   const context = { source: 'shopify', shopId };
   const usage = await subscriptionService.ensureBillingStatus(shopId);
 
-  if (subscriptionService.isLimitReached(usage)) {
+  if (!isUsageLimitDisabled() && subscriptionService.isLimitReached(usage)) {
     return {
       context,
       allowed: false,
@@ -1662,7 +1667,7 @@ app.post('/api/shopify/usage/increment', async (req, res) => {
     const shopDomain = auth.shopId;
 
     const usage = await subscriptionService.ensureBillingStatus(shopDomain);
-    if (subscriptionService.isLimitReached(usage)) {
+    if (!isUsageLimitDisabled() && subscriptionService.isLimitReached(usage)) {
       return res.status(429).json(buildLimitReachedPayload());
     }
 
