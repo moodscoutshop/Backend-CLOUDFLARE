@@ -20,7 +20,7 @@ const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-s
 const scrapeWithRetry = require('./services/scrapeWithRetry');
 
 // ============================================================================
-// ZART SCRp
+// ZART SCRAP
 // ============================================================================
 // const { 
 //   searchZart, 
@@ -212,6 +212,7 @@ async function enforceShopifySearchAccess(req) {
   }
 
   const shopId = auth.shopId;
+  const context = { source: 'shopify', shopId };
   const usage = await subscriptionService.ensureBillingStatus(shopId);
 
   if (subscriptionService.isLimitReached(usage)) {
@@ -224,7 +225,7 @@ async function enforceShopifySearchAccess(req) {
   }
 
   return {
-    context: { source: 'shopify', shopId },
+    context,
     allowed: true,
     usage,
   };
