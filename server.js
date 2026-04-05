@@ -2213,6 +2213,28 @@ app.get('/health', (req, res) => {
   });
 });
 
+// Deployment diagnostics (useful when Vercel appears to serve stale code)
+app.get('/api/debug/deploy', (req, res) => {
+  res.status(200).json({
+    success: true,
+    runtime: {
+      nodeEnv: process.env.NODE_ENV || null,
+      vercel: process.env.VERCEL === '1',
+      region: process.env.VERCEL_REGION || null,
+    },
+    git: {
+      commitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+      commitRef: process.env.VERCEL_GIT_COMMIT_REF || null,
+      repoSlug: process.env.VERCEL_GIT_REPO_SLUG || null,
+    },
+    build: {
+      // Manually bump this if you need a deterministic marker while debugging deploy drift
+      marker: 'search-access-context-fix-2026-04-05',
+      generatedAt: new Date().toISOString(),
+    },
+  });
+});
+
 // Root route
 app.get('/', (req, res) => {
   res.status(200).json({ 
