@@ -20,7 +20,7 @@ const { scrapePinterestBoard, isPinterestUrl } = require('./services/pinterest-s
 const scrapeWithRetry = require('./services/scrapeWithRetry');
 
 // ============================================================================
-// ZART SCRA
+// ZART SCRAP
 // ============================================================================
 // const { 
 //   searchZart, 
