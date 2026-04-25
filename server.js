@@ -11,6 +11,7 @@ const dataCache = require('./services/cache-service');
 const { PLANS } = require('./config/plans.config');
 const { getRequestContext } = require('./middleware/requestContext');
 const SubscriptionService = require('./services/subscription-service');
+const { configureShopifyProductSync } = require('./services/shopifyProductSync');
 
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
@@ -132,6 +133,8 @@ const getClient = async () => {
     },
   };
 };
+
+configureShopifyProductSync({ getClient });
 
 const subscriptionService = new SubscriptionService(getClient);
 
@@ -2181,10 +2184,12 @@ app.post('/search_by_image', async (req, res) => {
 const createAuthRoutes = require('./routes/auth');
 const createAdminRoutes = require('./routes/admin');
 const createReferralRoutes = require('./routes/referral');
+const createProductWebhookRoutes = require('./routes/webhooks/products');
 
 app.use('/api/auth', createAuthRoutes(getClient));
 app.use('/api/admin', createAdminRoutes(getClient));
 app.use('/api/referral', createReferralRoutes(getClient));
+app.use('/api/shopify/products', createProductWebhookRoutes(resolveAuthenticatedShop));
 
 // ─── Database Migration Endpoint (run once to create referral tables) ─────
 app.post('/api/admin/migrate-referral', async (req, res) => {

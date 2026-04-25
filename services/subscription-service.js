@@ -239,6 +239,18 @@ class SubscriptionService {
         [shopDomain]
       );
 
+      const hasShopProductsTable = await client.query(
+        `SELECT to_regclass('public.shop_products') AS table_name`
+      );
+
+      if (hasShopProductsTable.rows[0]?.table_name) {
+        await client.query(
+          `DELETE FROM shop_products
+           WHERE shop = $1`,
+          [shopDomain]
+        );
+      }
+
       let deletedSearchAnalytics = 0;
       const hasSearchesTable = await client.query(
         `SELECT to_regclass('public.searches') AS table_name`
