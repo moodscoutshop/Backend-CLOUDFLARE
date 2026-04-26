@@ -12,6 +12,7 @@ const { PLANS } = require('./config/plans.config');
 const { getRequestContext } = require('./middleware/requestContext');
 const SubscriptionService = require('./services/subscription-service');
 const { configureShopifyProductSync } = require('./services/shopifyProductSync');
+const { configureDBProductSearch, searchProductsFromDB } = require('./services/dbProductSearch');
 
 // Import custom services - Node.js only (no Python dependency)
 const { analyzeImageWithGemini, analyzeImageBufferWithGemini, explainProductRelevance } = require('./services/gemini-service');
@@ -135,6 +136,7 @@ const getClient = async () => {
 };
 
 configureShopifyProductSync({ getClient });
+configureDBProductSearch({ getClient });
 
 const subscriptionService = new SubscriptionService(getClient);
 
@@ -342,6 +344,157 @@ function resolveAuthenticatedShop(req, { allowWebsite = false } = {}) {
     ok: true,
     source: sessionShop ? 'session' : 'signed-internal',
     shopId: authenticatedShop,
+  };
+}
+
+function isShopifyDbSearchEnabled() {
+  const raw = String(process.env.USE_SHOPIFY_DB || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+}
+
+function normalizeSearchKeywords(keywords) {
+  if (!Array.isArray(keywords)) {
+    return [];
+  }
+
+  return keywords
+    .map((keyword) => String(keyword || '').trim())
+    .filter(Boolean);
+}
+
+function getKeywordOffset(keywordOffsetMap, keyword) {
+  const rawOffset = keywordOffsetMap && Object.prototype.hasOwnProperty.call(keywordOffsetMap, keyword)
+    ? Number(keywordOffsetMap[keyword])
+    : 0;
+  if (!Number.isFinite(rawOffset)) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(rawOffset));
+}
+
+async function searchProductsHybridByKeywords({
+  shop,
+  keywords,
+  productsPerKeyword = 4,
+  keywordOffsetMap = {},
+}) {
+  const normalizedKeywords = normalizeSearchKeywords(keywords);
+  const perKeywordLimit = Number.isFinite(Number(productsPerKeyword))
+    ? Math.max(1, Number(productsPerKeyword))
+    : 4;
+
+  if (normalizedKeywords.length === 0) {
+    return { success: false, total: 0, products: [], error: 'No keywords provided' };
+  }
+
+  const normalizedShop = String(shop || '').trim().toLowerCase();
+  const canUseDb = isShopifyDbSearchEnabled() && !!normalizedShop;
+
+  // Keep the existing eBay pipeline unchanged whenever DB mode is off.
+  if (!canUseDb) {
+    return searchEbayWithKeywords(normalizedKeywords, perKeywordLimit);
+  }
+
+  const allProducts = [];
+  const seenIds = new Set();
+  const keywordResults = {};
+
+  for (const keyword of normalizedKeywords) {
+    const offset = getKeywordOffset(keywordOffsetMap, keyword);
+    let dbResults = [];
+
+    try {
+      dbResults = await searchProductsFromDB({
+        shop: normalizedShop,
+        keywords: [keyword],
+        limit: perKeywordLimit,
+        offset,
+      });
+    } catch (error) {
+      console.warn(`[Search] DB search failed for "${keyword}": ${error.message}`);
+      dbResults = [];
+    }
+
+    let keywordProducts = dbResults.map((product) => ({
+      ...product,
+      search_query: product.search_query || keyword,
+    }));
+
+    if (dbResults.length > 0) {
+      console.log('[Search] Using DB results', {
+        keyword,
+        count: dbResults.length,
+        offset,
+      });
+    }
+
+    const fallbackNeeded = dbResults.length < perKeywordLimit;
+    if (fallbackNeeded) {
+      console.log('[Search] Falling back to original pipeline', {
+        keyword,
+        reason: dbResults.length === 0 ? 'empty_db' : 'insufficient_db',
+        dbCount: dbResults.length,
+        requested: perKeywordLimit,
+      });
+
+      const fallbackLimit = perKeywordLimit - dbResults.length;
+      if (fallbackLimit > 0) {
+        const fallbackResult = await searchEbay(keyword, fallbackLimit);
+        if (fallbackResult.success) {
+          const existingKeywordKeys = new Set(
+            keywordProducts
+              .map((product) => product.id || product.url)
+              .filter(Boolean),
+          );
+
+          for (const product of (fallbackResult.products || [])) {
+            const productKey = product.id || product.url;
+            if (productKey && existingKeywordKeys.has(productKey)) {
+              continue;
+            }
+
+            if (productKey) {
+              existingKeywordKeys.add(productKey);
+            }
+
+            keywordProducts.push({
+              ...product,
+              search_query: product.search_query || keyword,
+            });
+
+            if (keywordProducts.length >= perKeywordLimit) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    keywordResults[keyword] = {
+      success: keywordProducts.length > 0,
+      count: keywordProducts.length,
+      source: dbResults.length === 0
+        ? 'fallback'
+        : (fallbackNeeded ? 'hybrid' : 'db'),
+    };
+
+    for (const product of keywordProducts) {
+      const productKey = product.id || product.url;
+      if (productKey && seenIds.has(productKey)) {
+        continue;
+      }
+      if (productKey) {
+        seenIds.add(productKey);
+      }
+      allProducts.push(product);
+    }
+  }
+
+  return {
+    success: true,
+    total: allProducts.length,
+    products: allProducts,
+    keywordResults,
   };
 }
 
@@ -667,7 +820,11 @@ app.get('/api/search/stream', async (req, res) => {
         
         // Search eBay with ALL keywords - 4 products per keyword
         sendProgress(res, 'products', 50, 'Launching eBay search...');
-        const ebayResult = await searchEbayWithKeywords(searchKeywords, 4); // 4 products per keyword
+        const ebayResult = await searchProductsHybridByKeywords({
+          shop: access.context?.shopId,
+          keywords: searchKeywords,
+          productsPerKeyword: 4,
+        }); // 4 products per keyword
         let products = ebayResult.products || [];
         sendProgress(res, 'products', 65, `Found ${products.length} products on eBay`);
         
@@ -892,7 +1049,11 @@ app.get('/api/search/stream', async (req, res) => {
       // Search eBay directly with keyword
       console.log(`\n🛍️ Direct eBay search: "${query}"`);
       sendProgress(res, 'search', 20, 'Connecting to eBay...');
-      const ebayResult = await searchEbay(query, 12);
+      const ebayResult = await searchProductsHybridByKeywords({
+        shop: access.context?.shopId,
+        keywords: [query],
+        productsPerKeyword: 12,
+      });
       let products = ebayResult.products || [];
       sendProgress(res, 'search', 50, `Found ${products.length} products`);
       
@@ -1133,7 +1294,11 @@ app.post('/api/search/stream-images', (req, res, next) => {
       sendSSE(res, 'status', { step: 'products', message: `Finding matching products on eBay (${contentsCount} keywords)...` });
       sendProgress(res, 'products', 47, `Searching eBay with ${contentsCount} keywords...`);
 
-      const ebayResult = await searchEbayWithKeywords(searchKeywords, 4);
+      const ebayResult = await searchProductsHybridByKeywords({
+        shop: access.context?.shopId,
+        keywords: searchKeywords,
+        productsPerKeyword: 4,
+      });
       let products = ebayResult.products || [];
       sendProgress(res, 'products', 65, `Found ${products.length} products on eBay`);
 
@@ -1325,7 +1490,11 @@ app.post('/api/search/from-images', async (req, res) => {
       sendSSE(res, 'status', { step: 'products', message: `Searching eBay with ${contentsCount} keywords...` });
       sendProgress(res, 'search', 55, `Searching eBay with ${contentsCount} keywords...`);
 
-      const ebayResult = await searchEbayWithKeywords(searchKeywords, 4);
+      const ebayResult = await searchProductsHybridByKeywords({
+        shop: access.context?.shopId,
+        keywords: searchKeywords,
+        productsPerKeyword: 4,
+      });
       let products = (ebayResult.products || []).filter(p => {
         const name = (p.name || '').toLowerCase();
         return !['gift card', 'gift cards', 'voucher', 'e-gift'].some(t => name.includes(t));
@@ -1421,7 +1590,11 @@ app.post('/api/search/from-keywords', async (req, res) => {
     sendSSE(res, 'status', { step: 'search', message: `Searching eBay with ${keywords.length} keywords...` });
     sendProgress(res, 'search', 10, `Searching with ${keywords.length} keywords...`);
 
-    const ebayResult = await searchEbayWithKeywords(keywords, 4);
+    const ebayResult = await searchProductsHybridByKeywords({
+      shop: access.context?.shopId,
+      keywords,
+      productsPerKeyword: 4,
+    });
     let products = (ebayResult.products || []).filter(p => {
       const name = (p.name || '').toLowerCase();
       return !['gift card', 'gift cards', 'voucher', 'e-gift'].some(t => name.includes(t));
@@ -1558,7 +1731,9 @@ app.post('/api/product/relevance', async (req, res) => {
  */
 app.post('/api/search/deep-fetch', async (req, res) => {
   try {
-    const { keywords, productsPerKeyword, analysis } = req.body || {};
+    const { keywords, productsPerKeyword, analysis, keywordOffsetMap } = req.body || {};
+    const auth = resolveAuthenticatedShop(req, { allowWebsite: true });
+    const shopForSearch = auth.ok ? auth.shopId : null;
 
     if (!Array.isArray(keywords) || keywords.length === 0) {
       return res.status(400).json({
@@ -1576,7 +1751,12 @@ app.post('/api/search/deep-fetch', async (req, res) => {
     console.log(`   Keywords: ${keywords.join(', ')}`);
     console.log(`   Products per keyword: ${perKeyword}`);
 
-    const result = await searchEbayWithKeywords(keywords, perKeyword);
+    const result = await searchProductsHybridByKeywords({
+      shop: shopForSearch,
+      keywords,
+      productsPerKeyword: perKeyword,
+      keywordOffsetMap,
+    });
 
     // ✅ FIX 1: Calculate relevance scores for new products if analysis is provided
     let scoredProducts = result.products || [];
@@ -1913,7 +2093,11 @@ app.post('/api/unified-search', async (req, res) => {
       
       // eBay Search (New Implementation)
       const combinedQuery = [...(analysis.contents || [])].join(' ');
-      const ebayResult = await searchEbayWithKeywords(analysis.contents || [], 4); // 4 per keyword, no limit
+      const ebayResult = await searchProductsHybridByKeywords({
+        shop: access.context?.shopId,
+        keywords: analysis.contents || [],
+        productsPerKeyword: 4,
+      }); // 4 per keyword, no limit
       const products = ebayResult.products || [];
       const scoredProducts = scoreAndRankProducts(products.map(p => ({ ...p, search_query: p.search_query || combinedQuery })), analysis);
 
@@ -1953,7 +2137,11 @@ app.post('/api/unified-search', async (req, res) => {
       */
       
       // eBay Keyword Search (New Implementation)
-      const ebayResult = await searchEbay(query, 12);
+      const ebayResult = await searchProductsHybridByKeywords({
+        shop: access.context?.shopId,
+        keywords: [query],
+        productsPerKeyword: 12,
+      });
       const products = ebayResult.products || [];
 
       await recordShopifySearchUsage(access);
