@@ -29,8 +29,15 @@ function normalizeKeywords(keywords) {
     .filter(Boolean);
 }
 
-function toLikeKeywords(keywords) {
-  return keywords.map((keyword) => `%${keyword}%`);
+/**
+ * Normalize a single keyword for fuzzy search.
+ * Strips punctuation/special chars, lowercases, and trims.
+ */
+function normalizeKeyword(input) {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/[^\w\s]/g, '')
+    .trim();
 }
 
 function normalizeTags(rawTags) {
@@ -185,6 +192,37 @@ function mapDBProductToFrontend(product, shop) {
   };
 }
 
+// ============================================================================
+// FUZZY SEARCH — pg_trgm powered
+// ============================================================================
+// Uses PostgreSQL trigram similarity for typo-tolerant, partial matching.
+// Weighted relevance: title (50%) > description (30%) > tags (10%) > type (10%)
+// Minimum similarity threshold: 0.15 to filter noise.
+// ============================================================================
+
+const FUZZY_SEARCH_SQL = `
+  SELECT *,
+    (
+      similarity(COALESCE(title, ''), $1) * 0.5 +
+      similarity(COALESCE(description, ''), $1) * 0.3 +
+      similarity(COALESCE(array_to_string(tags, ' '), ''), $1) * 0.1 +
+      similarity(COALESCE(product_type, ''), $1) * 0.1
+    ) AS relevance_score
+  FROM shop_products
+  WHERE shop = $2
+  AND (
+    COALESCE(title, '') % $1 OR
+    COALESCE(description, '') % $1 OR
+    COALESCE(array_to_string(tags, ' '), '') % $1 OR
+    COALESCE(product_type, '') % $1
+  )
+  ORDER BY relevance_score DESC
+  LIMIT 50
+`;
+
+/** Minimum weighted relevance score to keep a result */
+const MIN_RELEVANCE_SCORE = 0.15;
+
 async function searchProductsFromDB({ shop, keywords, limit = 4, offset = 0 }) {
   const normalizedShop = normalizeShop(shop);
   const normalizedKeywords = normalizeKeywords(keywords);
@@ -196,27 +234,49 @@ async function searchProductsFromDB({ shop, keywords, limit = 4, offset = 0 }) {
   const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Number(limit)) : 4;
   const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Number(offset)) : 0;
 
-  const likeKeywords = toLikeKeywords(normalizedKeywords);
   const getClient = requireGetClient();
   const client = await getClient();
 
   try {
-    const result = await client.query(
-      `SELECT *
-       FROM shop_products
-       WHERE shop = $1
-       AND (
-         title ILIKE ANY($2)
-         OR description ILIKE ANY($2)
-         OR COALESCE(tags::text, '') ILIKE ANY($2)
-         OR product_type ILIKE ANY($2)
-       )
-       ORDER BY updated_at DESC
-       LIMIT $3 OFFSET $4`,
-      [normalizedShop, likeKeywords, safeLimit, safeOffset],
-    );
+    // Lower the default similarity threshold so the % operator catches more candidates.
+    // The WHERE clause uses % (default threshold 0.3) — we lower it to 0.1 to
+    // let in more candidates, then filter precisely via MIN_RELEVANCE_SCORE.
+    await client.query(`SET pg_trgm.similarity_threshold = 0.1`);
 
-    return (result.rows || []).map((row) => mapDBProductToFrontend(row, normalizedShop));
+    // Query per keyword, collect all matches
+    const allResults = [];
+
+    for (const keyword of normalizedKeywords) {
+      const normalized = normalizeKeyword(keyword);
+      if (!normalized) continue;
+
+      const result = await client.query(FUZZY_SEARCH_SQL, [normalized, normalizedShop]);
+      allResults.push(...(result.rows || []));
+    }
+
+    // Deduplicate by product_id — keep highest relevance_score
+    const uniqueMap = new Map();
+    for (const product of allResults) {
+      const key = String(product.product_id || product.id || '');
+      if (!key) continue;
+
+      const existing = uniqueMap.get(key);
+      if (!existing || (product.relevance_score || 0) > (existing.relevance_score || 0)) {
+        uniqueMap.set(key, product);
+      }
+    }
+
+    // Filter weak matches and sort by relevance
+    const filtered = Array.from(uniqueMap.values())
+      .filter((p) => (p.relevance_score || 0) > MIN_RELEVANCE_SCORE)
+      .sort((a, b) => (b.relevance_score || 0) - (a.relevance_score || 0));
+
+    console.log(`[MoodScout] DB fuzzy search — keywords: [${normalizedKeywords.join(', ')}] | candidates: ${allResults.length} | unique: ${uniqueMap.size} | after filter: ${filtered.length}`);
+
+    // Apply offset and limit for pagination compatibility
+    const paginated = filtered.slice(safeOffset, safeOffset + safeLimit);
+
+    return paginated.map((row) => mapDBProductToFrontend(row, normalizedShop));
   } finally {
     await client.end();
   }
