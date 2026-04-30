@@ -22,11 +22,7 @@ function verifyShopifyWebhook(req, res, next) {
     .update(req.body)
     .digest('base64');
 
-  const digestBuffer = Buffer.from(digest, 'utf8');
-  const hmacBuffer = Buffer.from(hmacHeader, 'utf8');
-  const isValid =
-    digestBuffer.length === hmacBuffer.length &&
-    crypto.timingSafeEqual(digestBuffer, hmacBuffer);
+  const isValid = digest === hmacHeader;
 
   if (!isValid) {
     return res.status(401).send('Invalid webhook signature');
