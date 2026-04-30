@@ -34,46 +34,62 @@ function createComplianceWebhookRoutes({ subscriptionService }) {
   router.use(verifyShopifyWebhook);
 
   router.post('/customers/data_request', (req, res) => {
-    const payload = parseWebhookPayload(req);
-    const shopDomain = resolveShopDomain(payload || {});
+    res.status(200).send('OK');
 
-    console.log('[ComplianceWebhook] data_request received', {
-      shop: shopDomain || null,
+    setImmediate(() => {
+      try {
+        const payload = parseWebhookPayload(req);
+        const shopDomain = resolveShopDomain(payload || {});
+
+        console.log('[ComplianceWebhook] data_request received', {
+          shop: shopDomain || null,
+        });
+      } catch (error) {
+        console.error('[ComplianceWebhook] data_request failed:', error.message);
+      }
     });
-
-    return res.status(200).send('OK');
   });
 
   router.post('/customers/redact', (req, res) => {
-    const payload = parseWebhookPayload(req);
-    const shopDomain = resolveShopDomain(payload || {});
+    res.status(200).send('OK');
 
-    console.log('[ComplianceWebhook] customer redact received', {
-      shop: shopDomain || null,
+    setImmediate(() => {
+      try {
+        const payload = parseWebhookPayload(req);
+        const shopDomain = resolveShopDomain(payload || {});
+
+        console.log('[ComplianceWebhook] customer redact received', {
+          shop: shopDomain || null,
+        });
+      } catch (error) {
+        console.error('[ComplianceWebhook] customer redact failed:', error.message);
+      }
     });
-
-    return res.status(200).send('OK');
   });
 
   router.post('/shop/redact', async (req, res) => {
-    const payload = parseWebhookPayload(req);
-    const shopDomain = resolveShopDomain(payload || {});
+    res.status(200).send('OK');
 
-    console.log('[ComplianceWebhook] shop redact received', {
-      shop: shopDomain || null,
+    setImmediate(async () => {
+      try {
+        const payload = parseWebhookPayload(req);
+        const shopDomain = resolveShopDomain(payload || {});
+
+        console.log('[ComplianceWebhook] shop redact received', {
+          shop: shopDomain || null,
+        });
+
+        if (!shopDomain) {
+          console.warn('[ComplianceWebhook] Missing shop_domain for shop redact');
+          return;
+        }
+
+        const cleanup = await subscriptionService.cleanupShopData(shopDomain);
+        console.log('[ComplianceWebhook] shop redact completed for', shopDomain, ':', cleanup);
+      } catch (error) {
+        console.error('[ComplianceWebhook] shop redact failed:', error.message);
+      }
     });
-
-    if (!shopDomain) {
-      return res.status(400).json({ success: false, message: 'shop_domain is required' });
-    }
-
-    try {
-      const cleanup = await subscriptionService.cleanupShopData(shopDomain);
-      return res.status(200).json({ success: true, cleanup });
-    } catch (error) {
-      console.error('[ComplianceWebhook] shop redact failed:', error.message);
-      return res.status(500).json({ success: false, message: 'Failed to redact shop data' });
-    }
   });
 
   return router;
