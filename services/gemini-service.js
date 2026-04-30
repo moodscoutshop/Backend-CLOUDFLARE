@@ -13,7 +13,7 @@ const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 // Vision models in order of preference (paid models for reliability)
 const VISION_MODELS = [
-  'google/gemini-2.0-flash-001',  // Primary - Gemini 2.0 Flash (paid, reliable, vision capable)
+  'google/gemini-2.5-flash-lite',  // Primary - Gemini 2.0 Flash (paid, reliable, vision capable)
   //'google/gemini-2.0-flash-lite-001',
 ];
 

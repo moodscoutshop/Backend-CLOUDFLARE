@@ -1,0 +1,82 @@
+const express = require('express');
+const verifyShopifyWebhook = require('../../utils/verifyShopifyWebhook');
+
+function parseWebhookPayload(req) {
+  if (req.shopifyWebhookPayload !== undefined) {
+    return req.shopifyWebhookPayload;
+  }
+
+  if (!req.body) {
+    req.shopifyWebhookPayload = null;
+    return req.shopifyWebhookPayload;
+  }
+
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+  try {
+    req.shopifyWebhookPayload = JSON.parse(raw);
+  } catch (error) {
+    console.warn('[ComplianceWebhook] Failed to parse payload:', error.message);
+    req.shopifyWebhookPayload = null;
+  }
+
+  return req.shopifyWebhookPayload;
+}
+
+function resolveShopDomain(payload) {
+  return String(
+    payload?.shop_domain || payload?.shopDomain || payload?.shop || ''
+  ).trim();
+}
+
+function createComplianceWebhookRoutes({ subscriptionService }) {
+  const router = express.Router();
+
+  router.use(verifyShopifyWebhook);
+
+  router.post('/customers/data_request', (req, res) => {
+    const payload = parseWebhookPayload(req);
+    const shopDomain = resolveShopDomain(payload || {});
+
+    console.log('[ComplianceWebhook] data_request received', {
+      shop: shopDomain || null,
+    });
+
+    return res.status(200).send('OK');
+  });
+
+  router.post('/customers/redact', (req, res) => {
+    const payload = parseWebhookPayload(req);
+    const shopDomain = resolveShopDomain(payload || {});
+
+    console.log('[ComplianceWebhook] customer redact received', {
+      shop: shopDomain || null,
+    });
+
+    return res.status(200).send('OK');
+  });
+
+  router.post('/shop/redact', async (req, res) => {
+    const payload = parseWebhookPayload(req);
+    const shopDomain = resolveShopDomain(payload || {});
+
+    console.log('[ComplianceWebhook] shop redact received', {
+      shop: shopDomain || null,
+    });
+
+    if (!shopDomain) {
+      return res.status(400).json({ success: false, message: 'shop_domain is required' });
+    }
+
+    try {
+      const cleanup = await subscriptionService.cleanupShopData(shopDomain);
+      return res.status(200).json({ success: true, cleanup });
+    } catch (error) {
+      console.error('[ComplianceWebhook] shop redact failed:', error.message);
+      return res.status(500).json({ success: false, message: 'Failed to redact shop data' });
+    }
+  });
+
+  return router;
+}
+
+module.exports = createComplianceWebhookRoutes;

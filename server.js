@@ -72,6 +72,7 @@ const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors());
+app.use('/webhooks', bodyParser.raw({ type: 'application/json' }));
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 
@@ -1721,6 +1722,64 @@ app.post('/api/product/relevance', async (req, res) => {
 // DEEP FETCH ENDPOINT (On-demand expansion, additive only)
 // ============================================================================
 
+// ============================================================================
+// DB-ONLY FUZZY SEARCH (Shopify DB only)
+// ============================================================================
+
+/**
+ * POST /api/search/db-fuzzy
+ * Body: { query: string, limit?: number }
+ * Returns DB-only Shopify products (no eBay fallback).
+ */
+app.post('/api/search/db-fuzzy', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error || 'Unauthorized shop request' });
+    }
+
+    const { query, limit } = req.body || {};
+    const normalizedQuery = String(query || '').trim();
+    if (!normalizedQuery) {
+      return res.status(400).json({ success: false, message: 'query is required' });
+    }
+
+    const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Number(limit)) : 20;
+    const shopDomain = String(auth.shopId || '').trim().toLowerCase();
+
+    const products = await searchProductsFromDB({
+      shop: shopDomain,
+      keywords: [normalizedQuery],
+      limit: safeLimit,
+      offset: 0,
+    });
+
+    const shopBaseUrl = shopDomain ? `https://${shopDomain}` : '';
+    const safeProducts = (products || []).map((product) => {
+      const title = String(product?.title || product?.name || '').trim();
+      const rawUrl = String(product?.url || '').trim();
+      const lowerUrl = rawUrl.toLowerCase();
+      const usesEbay = lowerUrl.includes('ebay');
+      const mismatchedShop = shopDomain && rawUrl && !lowerUrl.includes(shopDomain);
+      const safeUrl = (shopBaseUrl && (usesEbay || mismatchedShop || !rawUrl))
+        ? `${shopBaseUrl}/search?q=${encodeURIComponent(title || normalizedQuery)}`
+        : rawUrl;
+
+      return {
+        ...product,
+        url: safeUrl,
+        shop: shopDomain,
+        source: 'shopify_db',
+      };
+    });
+
+    return res.status(200).json({ success: true, products: safeProducts });
+  } catch (error) {
+    console.error('❌ DB-only fuzzy search error:', error.message);
+    return res.status(500).json({ success: false, message: 'DB fuzzy search failed', error: error.message });
+  }
+});
+
 /**
  * POST /api/search/deep-fetch
  * Fetch additional products per AI keyword without changing the core flow.
@@ -2373,11 +2432,13 @@ const createAuthRoutes = require('./routes/auth');
 const createAdminRoutes = require('./routes/admin');
 const createReferralRoutes = require('./routes/referral');
 const createProductWebhookRoutes = require('./routes/webhooks/products');
+const createComplianceWebhookRoutes = require('./routes/webhooks/compliance');
 
 app.use('/api/auth', createAuthRoutes(getClient));
 app.use('/api/admin', createAdminRoutes(getClient));
 app.use('/api/referral', createReferralRoutes(getClient));
 app.use('/api/shopify/products', createProductWebhookRoutes(resolveAuthenticatedShop));
+app.use('/webhooks', createComplianceWebhookRoutes({ subscriptionService }));
 
 // ─── Database Migration Endpoint (run once to create referral tables) ─────
 app.post('/api/admin/migrate-referral', async (req, res) => {
