@@ -23,3 +23,5 @@ Thumbs.db
 # Build output (if any)
 dist/
 build/
+
+.env
