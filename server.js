@@ -1900,6 +1900,36 @@ app.post('/api/shopify/billing-status', async (req, res) => {
   }
 });
 
+app.post('/api/shopify/schedule-downgrade', async (req, res) => {
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+    const shopDomain = auth.shopId;
+    const { effectiveDate, cancellationReason } = req.body || {};
+
+    if (!effectiveDate) {
+      return res.status(400).json({ success: false, message: 'effectiveDate is required' });
+    }
+
+    const usage = await subscriptionService.scheduleDowngrade(shopDomain, {
+      effectiveDate,
+      cancellationReason: cancellationReason || null,
+    });
+
+    console.log(
+      `[Shopify schedule downgrade] ${shopDomain} effective=${effectiveDate}` +
+      `${cancellationReason ? ` reason="${cancellationReason}"` : ""}`,
+    );
+
+    return res.status(200).json({ success: true, usage });
+  } catch (error) {
+    console.error('❌ Shopify schedule downgrade error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to schedule downgrade' });
+  }
+});
+
 app.post('/api/shopify/usage/increment', async (req, res) => {
   try {
     const auth = resolveAuthenticatedShop(req);
