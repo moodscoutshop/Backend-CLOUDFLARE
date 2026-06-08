@@ -569,7 +569,13 @@ app.get('/api/search/stream', async (req, res) => {
       sendProgress(res, 'pinterest', 20, `Downloaded ${scrapeResult.total_images} images`);
       
       if (!scrapeResult.success || scrapeResult.images.length === 0) {
-        sendSSE(res, 'error', { message: 'Failed to scrape Pinterest board. The board may be private or empty.' });
+        const instructionMessage = "Failed to scrape Pinterest board.\n\n" +
+          "Please make sure:\n" +
+          "1. The URL is for a PUBLIC Pinterest Board (not a single pin or private board).\n" +
+          "2. The board contains at least one image.\n" +
+          "3. The URL looks like: pinterest.com/username/board-name/";
+          
+        sendSSE(res, 'error', { message: instructionMessage });
         res.end();
         return;
       }
@@ -1159,7 +1165,17 @@ app.get('/api/search/stream', async (req, res) => {
     
   } catch (error) {
     console.error('\n❌ Stream error:', error.message);
-    sendSSE(res, 'error', { message: error.message });
+    
+    let displayMessage = error.message;
+    if (displayMessage === 'EMPTY_RESULT') {
+      displayMessage = "We couldn't find any images on that Pinterest board.\n\n" +
+        "Please make sure:\n" +
+        "1. The URL is for a PUBLIC Pinterest Board (not a single pin or private board).\n" +
+        "2. The board contains at least one image.\n" +
+        "3. The URL looks like: pinterest.com/username/board-name/";
+    }
+    
+    sendSSE(res, 'error', { message: displayMessage });
   } finally {
     // Close browser after search completes or fails (if it was launched)
     // Note: Browser may have been launched during Pinterest Puppeteer fallback
