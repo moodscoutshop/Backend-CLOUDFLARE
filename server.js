@@ -8,6 +8,18 @@ const crypto = require('crypto');
 require('dotenv').config();
 const fetch = require('node-fetch');
 const dataCache = require('./services/cache-service');
+const logger = require('./utils/logger');
+
+// ─── Debug mode gate ──────────────────────────────────────────────
+// When DEBUG_MODE is not 'true', silence verbose console output (log/info/debug)
+// across the whole backend so debug noise stays off the terminal. warn/error
+// always remain visible. Server logs never reach the client regardless.
+if (!logger.enabled) {
+  console.log = () => {};
+  console.info = () => {};
+  console.debug = () => {};
+}
+
 const { PLANS } = require('./config/plans.config');
 const { getRequestContext } = require('./middleware/requestContext');
 const SubscriptionService = require('./services/subscription-service');
@@ -1894,6 +1906,73 @@ app.get('/api/shopify/usage', async (req, res) => {
   }
 });
 
+app.get('/api/shopify/referral/current', async (req, res) => {
+  let client;
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+
+    client = await getClient();
+    const result = await shopifyAffiliateService.getCurrentAttribution(client, auth.shopId);
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    console.error('❌ Shopify referral current error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to load Shopify referral attribution' });
+  } finally {
+    if (client) await client.end();
+  }
+});
+
+app.post('/api/shopify/referral/validate', async (req, res) => {
+  let client;
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+
+    client = await getClient();
+    const validation = await shopifyAffiliateService.validateReferralCode(client, req.body?.referralCode || '');
+    if (!validation.valid) {
+      return res.status(400).json({ success: false, ...validation });
+    }
+    return res.status(200).json({ success: true, ...validation });
+  } catch (error) {
+    console.error('❌ Shopify referral validate error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to validate Shopify referral code' });
+  } finally {
+    if (client) await client.end();
+  }
+});
+
+app.post('/api/shopify/referral/attribution', async (req, res) => {
+  let client;
+  try {
+    const auth = resolveAuthenticatedShop(req);
+    if (!auth.ok) {
+      return res.status(auth.status || 401).json({ success: false, message: auth.error });
+    }
+
+    client = await getClient();
+    const result = await shopifyAffiliateService.saveAttribution(client, {
+      shopDomain: auth.shopId,
+      referralCode: req.body?.referralCode || '',
+      plan: req.body?.plan || 'free',
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    console.error('❌ Shopify referral attribution error:', error.message);
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.status === 400 ? error.message : 'Failed to save Shopify referral attribution',
+    });
+  } finally {
+    if (client) await client.end();
+  }
+});
+
 app.post('/api/shopify/billing-status', async (req, res) => {
   try {
     const auth = resolveAuthenticatedShop(req);
@@ -1901,7 +1980,17 @@ app.post('/api/shopify/billing-status', async (req, res) => {
       return res.status(auth.status || 401).json({ success: false, message: auth.error });
     }
     const shopDomain = auth.shopId;
-    const { plan, billingStatus, resetUsage } = req.body || {};
+    const {
+      plan,
+      billingStatus,
+      resetUsage,
+      billingCycle,
+      subscriptionId,
+      chargeId,
+      baseAmount,
+      periodStart,
+      periodEnd,
+    } = req.body || {};
 
     const usage = await subscriptionService.setBillingState(shopDomain, {
       plan,
@@ -1909,7 +1998,37 @@ app.post('/api/shopify/billing-status', async (req, res) => {
       resetUsage: !!resetUsage,
     });
 
-    return res.status(200).json({ success: true, usage });
+    let affiliateAttribution = null;
+    let affiliateLedger = null;
+    let client;
+    try {
+      client = await getClient();
+      affiliateAttribution = await shopifyAffiliateService.markBillingState(client, {
+        shopDomain,
+        plan,
+        billingStatus,
+        billingCycle,
+      });
+
+      if (plan === 'pro' && billingStatus === 'active') {
+        affiliateLedger = await shopifyAffiliateService.recordSubscriptionCommission(client, {
+          shopDomain,
+          billingCycle: billingCycle || 'monthly',
+          subscriptionId,
+          chargeId,
+          baseAmount,
+          source: 'callback',
+          periodStart,
+          periodEnd,
+        });
+      }
+    } catch (affiliateError) {
+      console.warn('[Shopify Affiliates] Billing sync skipped:', affiliateError.message);
+    } finally {
+      if (client) await client.end();
+    }
+
+    return res.status(200).json({ success: true, usage, affiliateAttribution, affiliateLedger });
   } catch (error) {
     console.error('❌ Shopify billing status update error:', error.message);
     return res.status(500).json({ success: false, message: 'Failed to update billing status' });
@@ -2477,12 +2596,25 @@ app.post('/search_by_image', async (req, res) => {
 const createAuthRoutes = require('./routes/auth');
 const createAdminRoutes = require('./routes/admin');
 const createReferralRoutes = require('./routes/referral');
+const createShopifyAffiliateRoutes = require('./routes/shopify-affiliates');
+const createAdminShopifyAffiliateRoutes = require('./routes/admin-shopify-affiliates');
 const createProductWebhookRoutes = require('./routes/webhooks/products');
 const createComplianceWebhookRoutes = require('./routes/webhooks/compliance');
+const shopifyAffiliateService = require('./services/shopify-affiliate-service');
+const createBlogRoutes = require('./routes/blog');
+const createAdminBlogRoutes = require('./routes/admin-blog');
+const createReportRoutes = require('./routes/reports');
+const createAdminReportRoutes = require('./routes/admin-reports');
 
 app.use('/api/auth', createAuthRoutes(getClient));
+app.use('/api/shopify-affiliates', createShopifyAffiliateRoutes(getClient));
+app.use('/api/admin/shopify-affiliates', createAdminShopifyAffiliateRoutes(getClient));
+app.use('/api/admin/blog', createAdminBlogRoutes(getClient));
+app.use('/api/admin/reports', createAdminReportRoutes(getClient));
 app.use('/api/admin', createAdminRoutes(getClient));
 app.use('/api/referral', createReferralRoutes(getClient));
+app.use('/api/blog', createBlogRoutes(getClient));
+app.use('/api/report', createReportRoutes(getClient));
 app.use('/api/shopify/products', createProductWebhookRoutes(resolveAuthenticatedShop));
 app.use('/webhooks', createComplianceWebhookRoutes({ subscriptionService }));
 
@@ -2503,6 +2635,63 @@ app.post('/api/admin/migrate-referral', async (req, res) => {
     res.json({ success: true, message: 'Referral system tables created successfully' });
   } catch (error) {
     console.error('❌ Migration error:', error.message);
+    res.status(500).json({ error: error.message });
+  } finally {
+    await client.end();
+  }
+});
+
+app.post('/api/admin/migrate-shopify-affiliates', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Admin ')) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
+  const client = await getClient();
+  try {
+    const sql = fs.readFileSync(path.join(__dirname, 'database', 'shopify-affiliate-schema.sql'), 'utf8');
+    await client.query(sql);
+    console.log('✅ Shopify developer affiliate tables created/updated');
+    res.json({ success: true, message: 'Shopify developer affiliate tables created successfully' });
+  } catch (error) {
+    console.error('❌ Shopify affiliate migration error:', error.message);
+    res.status(500).json({ error: error.message });
+  } finally {
+    await client.end();
+  }
+});
+
+app.post('/api/admin/migrate-blog', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Admin ')) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
+  const client = await getClient();
+  try {
+    const sql = fs.readFileSync(path.join(__dirname, 'database', 'blog-schema.sql'), 'utf8');
+    await client.query(sql);
+    logger.info('✅ Blog system tables created/updated');
+    res.json({ success: true, message: 'Blog system tables created successfully' });
+  } catch (error) {
+    console.error('❌ Blog migration error:', error.message);
+    res.status(500).json({ error: error.message });
+  } finally {
+    await client.end();
+  }
+});
+
+app.post('/api/admin/migrate-error-reports', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Admin ')) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
+  const client = await getClient();
+  try {
+    const sql = fs.readFileSync(path.join(__dirname, 'database', 'error-reports-schema.sql'), 'utf8');
+    await client.query(sql);
+    logger.info('✅ Error reports table created/updated');
+    res.json({ success: true, message: 'Error reports table created successfully' });
+  } catch (error) {
+    console.error('❌ Error reports migration error:', error.message);
     res.status(500).json({ error: error.message });
   } finally {
     await client.end();
@@ -2557,6 +2746,35 @@ app.get('/', (req, res) => {
       debug: '/api/debug/connection'
     }
   });
+});
+
+// ─── Global error handler — captures uncaught request errors ──────
+// Express identifies error-handling middleware by its 4 arguments.
+// Logs the error to the error_reports table (best-effort) and returns 500.
+app.use(async (err, req, res, next) => {
+  console.error('❌ Unhandled request error:', err.message);
+  try {
+    const client = await getClient();
+    try {
+      await client.query(
+        `INSERT INTO error_reports (type, source, severity, message, stack, url, user_agent, context)
+         VALUES ('auto', 'backend', 'crash', $1, $2, $3, $4, $5)`,
+        [
+          (err.message || 'Unknown error').slice(0, 5000),
+          (err.stack || '').slice(0, 20000),
+          (req.originalUrl || '').slice(0, 1000),
+          (req.headers['user-agent'] || '').slice(0, 500),
+          JSON.stringify({ method: req.method }),
+        ]
+      );
+    } finally {
+      await client.end();
+    }
+  } catch (logErr) {
+    console.error('❌ Failed to persist backend error report:', logErr.message);
+  }
+  if (res.headersSent) return next(err);
+  res.status(err.status || 500).json({ error: 'Internal server error' });
 });
 
 // Cleanup on exit

@@ -233,8 +233,12 @@ CREATE TABLE IF NOT EXISTS commission_ledger (
   created_at        TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
+ALTER TABLE commission_ledger
+  ADD COLUMN IF NOT EXISTS commission_type VARCHAR(20) NOT NULL DEFAULT 'primary';
+
 CREATE INDEX IF NOT EXISTS idx_cl_creator ON commission_ledger (creator_user_id);
 CREATE INDEX IF NOT EXISTS idx_cl_code ON commission_ledger (referral_code);
+CREATE INDEX IF NOT EXISTS idx_cl_type ON commission_ledger (commission_type);
 
 
 CREATE TABLE IF NOT EXISTS withdrawal_requests (
@@ -267,6 +271,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
 
 INSERT INTO system_settings (key, value, description) VALUES
   ('commission_rate', '0.40', 'Creator commission rate (0.40 = 40%)'),
+  ('secondary_commission_rate', '0.10', 'Secondary referrer commission rate (0.10 = 10%)'),
   ('min_withdrawal_amount', '50.00', 'Minimum amount ($) required for withdrawal'),
   ('referral_code_cooldown_days', '90', 'Days before a creator can change their referral code'),
   ('default_referral_code', 'moodscout', 'Default referral code for all users')
