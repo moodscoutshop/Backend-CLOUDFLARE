@@ -24,14 +24,13 @@
  */
 import { Hono } from 'hono';
 import { verifyFirebaseUser, requireFirebaseUser  } from '../middleware/verifyFirebaseUser.js';
-import referralService from '../services/referral-service.js';
+import * as referralService from '../services/referral-service.js';
 import dataCache from '../services/cache-service.js';
-import stripeService from '../services/stripe-service.js';
+import * as stripeService from '../services/stripe-service.js';
 
 const router = new Hono();
 const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());
 
-function createReferralRoutes(getClient) {
 
   // ═══════════════════════════════════════════════════════════════
   // REFERRAL SETTINGS (all users — logged in or guest)

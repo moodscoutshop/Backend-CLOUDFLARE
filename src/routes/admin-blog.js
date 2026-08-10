@@ -61,7 +61,7 @@ function normalizeTags(tags) {
   return [];
 }
 
-function createAdminBlogRoutes(getClient) {
+
   const router = new Hono();
   router.use(verifyAdmin);
 

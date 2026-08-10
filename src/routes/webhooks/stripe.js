@@ -5,9 +5,9 @@
  * Signature verification requires express.raw({ type: 'application/json' }) middleware.
  */
 import { Hono } from 'hono';
-import stripeService from '../../services/stripe-service.js';
+import * as stripeService from '../../services/stripe-service.js';
 
-function createStripeWebhookRouter(getClient) {
+
   const router = new Hono();
 
   router.post('/', async (c) => {

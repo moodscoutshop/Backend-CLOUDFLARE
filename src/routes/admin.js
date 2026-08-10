@@ -22,9 +22,9 @@
  */
 import { Hono } from 'hono';
 import { verifyAdmin  } from '../middleware/verifyAdmin.js';
-import referralService from '../services/referral-service.js';
-import shopifyAffiliateService from '../services/shopify-affiliate-service.js';
-import epnService from '../services/epn-service.js';
+import * as referralService from '../services/referral-service.js';
+import * as shopifyAffiliateService from '../services/shopify-affiliate-service.js';
+import * as epnService from '../services/epn-service.js';
 import dataCache from '../services/cache-service.js';
 
 const router = new Hono();
@@ -55,7 +55,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
 /**
  * Initialize admin routes
  */
-function createAdminRoutes(getClient) {
+
   // ALL admin routes require admin verification
   router.use(verifyAdmin);
 

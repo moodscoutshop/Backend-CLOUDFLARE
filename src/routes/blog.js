@@ -11,7 +11,7 @@
 import { Hono } from 'hono';
 import logger from '../utils/logger.js';
 
-function createBlogRoutes(getClient) {
+
   const router = new Hono();
 
   // ─── List published posts ──────────────────────────────────────────────

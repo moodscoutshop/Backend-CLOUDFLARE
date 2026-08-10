@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
-import verifyShopifyWebhook from '../../utils/verifyShopifyWebhook.js';
+import { verifyShopifyWebhook } from '../../utils/verifyShopifyWebhook.js';
 
-function parseWebhookPayload(req) {
+async function parseWebhookPayload(req) {
   if (req.shopifyWebhookPayload !== undefined) {
     return req.shopifyWebhookPayload;
   }
@@ -28,7 +28,7 @@ function resolveShopDomain(payload) {
   ).trim();
 }
 
-function createComplianceWebhookRoutes({ subscriptionService }) {
+
   const router = new Hono();
 
   router.use(verifyShopifyWebhook);

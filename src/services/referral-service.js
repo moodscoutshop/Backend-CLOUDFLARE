@@ -12,7 +12,7 @@
  */
 
 const DEFAULT_REFERRAL_CODE = 'moodscout';
-import stripeService from './stripe-service.js';
+import * as stripeService from './stripe-service.js';
 
 function isValidConnectAccountId(value) {
   return typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());

@@ -543,8 +543,42 @@ export function getKeywordOffset(keywordOffsetMap, keyword) {
 
 
 // Extracted from services/ebay-service.js
-export function generateEbayWidgetEmbed(products, options = {}
+export function generateEbayWidgetEmbed(products, options = {}) {
+  const {
+    campaignId = process.env.EBAY_CAMPAIGN_ID || '',
+    columns = 4,
+    rows = 3,
+    width = '100%',
+    height = 'auto',
+  } = options;
 
+  // Extract item IDs
+  const itemIds = products
+    .filter(p => p.id)
+    .slice(0, columns * rows)
+    .map(p => p.id)
+    .join(',');
+
+  if (!itemIds) {
+    return null;
+  }
+
+  // eBay Partner Network widget script
+  // Note: This is a basic template - actual widget code may vary based on your EPN account
+  return {
+    type: 'ebay_widget',
+    itemIds: itemIds.split(','),
+    campaignId,
+    widgetConfig: {
+      columns,
+      rows,
+      width,
+      height,
+    },
+    // URL for manual integration
+    searchUrl: `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(products[0]?.search_query || '')}&campid=${campaignId}`,
+  };
+}
 export async function searchEbayWithKeywords(keywords, productsPerKeyword = 4) {
   console.log(`\n🔍 eBay Multi-Keyword Search (Individual)`);
   console.log(`   Keywords (${keywords.length}): ${keywords.join(', ')}`);
@@ -602,5 +636,189 @@ export async function searchEbayWithKeywords(keywords, productsPerKeyword = 4) {
   };
 }
 
-export async function searchEbay(query, limit = 10, options = {}
+export async function searchEbay(query, limit = 10, options = {}) {
+  console.log(`\n🛍️ Searching eBay for: "${query}"`);
+  console.log(`   Limit: ${limit}`);
+
+  const token = await getAccessToken();
+  const baseUrl = getApiBaseUrl();
+
+  // Build search parameters
+  const params = new URLSearchParams({
+    q: query,
+    limit: Math.min(limit, 200).toString(), // Max 200 per request
+  });
+
+  // Add optional filters
+  if (options.categoryId) {
+    params.append('category_ids', options.categoryId);
+  }
+  if (options.sort) {
+    // Options: price, -price, newlyListed, endingSoonest
+    params.append('sort', options.sort);
+  }
+  if (options.filter) {
+    // e.g., "price:[10..50],priceCurrency:USD"
+    params.append('filter', options.filter);
+  }
+
+  const searchUrl = `${baseUrl}/buy/browse/v1/item_summary/search?${params.toString()}`;
+  console.log(`   URL: ${searchUrl}`);
+
+  try {
+    const response = await fetch(searchUrl, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', // US marketplace
+        // eBay Partner Network affiliate tracking - uses campaign ID from environment
+        'X-EBAY-C-ENDUSERCTX': `affiliateCampaignId=${process.env.EBAY_CAMPAIGN_ID || ''},affiliateReferenceId=moodscout`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('❌ eBay Search Error:', errorText);
+      throw new Error(`eBay search failed: ${response.status}`);
+    }
+
+    const data = await response.json();
+    
+    // ============================================================================
+    // DEBUG: Log raw API response structure
+    // ============================================================================
+    console.log('\n📦 RAW eBay API Response:');
+    console.log(`   Total items in response: ${data.total || 'N/A'}`);
+    console.log(`   itemSummaries count: ${data.itemSummaries?.length || 0}`);
+    console.log(`   Refinement available: ${data.refinement ? 'Yes' : 'No'}`);
+    console.log(`   Warnings: ${data.warnings ? JSON.stringify(data.warnings) : 'None'}`);
+    
+    // Log first item structure for debugging
+    if (data.itemSummaries && data.itemSummaries.length > 0) {
+      const firstItem = data.itemSummaries[0];
+      console.log('\n🔍 FIRST ITEM RAW STRUCTURE:');
+      console.log(`   itemId: ${firstItem.itemId}`);
+      console.log(`   title: ${firstItem.title}`);
+      console.log(`   itemWebUrl: ${firstItem.itemWebUrl}`);
+      console.log(`   image object: ${JSON.stringify(firstItem.image)}`);
+      console.log(`   thumbnailImages: ${JSON.stringify(firstItem.thumbnailImages)}`);
+      console.log(`   additionalImages: ${JSON.stringify(firstItem.additionalImages)}`);
+      console.log(`   price: ${JSON.stringify(firstItem.price)}`);
+      console.log(`   marketingPrice: ${JSON.stringify(firstItem.marketingPrice)}`);
+      console.log(`   condition: ${firstItem.condition}`);
+      console.log(`   seller: ${JSON.stringify(firstItem.seller)}`);
+      console.log(`   shortDescription: ${firstItem.shortDescription?.substring(0, 100) || 'N/A'}`);
+      console.log(`   categories: ${JSON.stringify(firstItem.categories)}`);
+      console.log(`   categoryPath: ${firstItem.categoryPath}`);
+      console.log(`   leafCategoryIds: ${JSON.stringify(firstItem.leafCategoryIds)}`);
+
+      const withMarketingPrice = data.itemSummaries.filter((item) => item.marketingPrice?.originalPrice).length;
+      console.log(`   items with marketingPrice.originalPrice: ${withMarketingPrice}/${data.itemSummaries.length}`);
+    } else {
+      console.log('\n⚠️ NO ITEMS RETURNED - Possible reasons:');
+      console.log('   1. Sandbox mode has very limited test data (~100 items)');
+      console.log('   2. Query too specific for sandbox test items');
+      console.log('   3. Try simpler queries: "test", "item", "shirt", "phone"');
+    }
+    
+    // Transform eBay response to our standard format
+    const products = (data.itemSummaries || []).map((item, index) => {
+      // Try multiple image sources
+      const imageUrl = item.image?.imageUrl 
+        || item.thumbnailImages?.[0]?.imageUrl 
+        || item.additionalImages?.[0]?.imageUrl
+        || null;
+      
+      // Debug log each product's image
+      if (index < 3) { // Log first 3 items
+        console.log(`\n🖼️ Product ${index + 1} Image Debug:`);
+        console.log(`   Name: ${item.title?.substring(0, 50)}`);
+        console.log(`   image.imageUrl: ${item.image?.imageUrl || 'NULL'}`);
+        console.log(`   thumbnailImages[0]: ${item.thumbnailImages?.[0]?.imageUrl || 'NULL'}`);
+        console.log(`   Final imageUrl: ${imageUrl || 'NO IMAGE - using placeholder'}`);
+      }
+      
+      // Generate affiliate URL for this product
+      const affiliateUrl = generateAffiliateUrl(item.itemWebUrl, item.itemId);
+      
+      // Debug log affiliate URL for first 3 products
+      if (index < 3) {
+        console.log(`   Original URL: ${item.itemWebUrl?.substring(0, 80)}...`);
+        console.log(`   Affiliate URL: ${affiliateUrl?.substring(0, 80)}...`);
+      }
+      
+      const original = item.marketingPrice?.originalPrice;
+      const originalPriceValue = original?.value != null ? parseFloat(original.value) : null;
+
+      return {
+        id: item.itemId,
+        name: item.title,
+        // Use generated affiliate URL
+        url: affiliateUrl,
+        image: imageUrl || NO_IMAGE_PLACEHOLDER, // Use placeholder if no image
+        price: item.price ? `${item.price.currency} ${item.price.value}` : null,
+        priceValue: item.price?.value ? parseFloat(item.price.value) : null,
+        priceCurrency: item.price?.currency || 'USD',
+        // Promotional "was" price from Browse marketingPrice (when present)
+        originalPrice: original ? `${original.currency || item.price?.currency || 'USD'} ${original.value}` : null,
+        originalPriceValue: Number.isFinite(originalPriceValue) ? originalPriceValue : null,
+        originalPriceCurrency: original?.currency || item.price?.currency || null,
+        discountPercentage: item.marketingPrice?.discountPercentage || null,
+        priceTreatment: item.marketingPrice?.priceTreatment || null,
+        condition: item.condition,
+        conditionId: item.conditionId,
+        seller: item.seller?.username,
+        sellerFeedbackPercentage: item.seller?.feedbackPercentage,
+        sellerFeedbackScore: item.seller?.feedbackScore,
+        location: item.itemLocation?.country,
+        shippingCost: item.shippingOptions?.[0]?.shippingCost?.value,
+        // Categories: try categoryPath first (if available), then build from categories array
+        categories: item.categoryPath 
+          ? [item.categoryPath] 
+          : (item.categories?.map(c => c.categoryName) || []),
+        // Also store raw category data for potential future use
+        categoryIds: item.categories?.map(c => c.categoryId) || [],
+        leafCategoryIds: item.leafCategoryIds || [],
+        itemGroupHref: item.itemGroupHref,
+        itemGroupType: item.itemGroupType,
+        // For scoring compatibility
+        description: item.shortDescription || item.title,
+        search_query: query,
+        _index: index,
+      };
+    });
+
+    console.log(`\n   ✅ Found ${products.length} products`);
+    
+    // Summary of images
+    const withImages = products.filter(p => p.image).length;
+    const withoutImages = products.filter(p => !p.image).length;
+    console.log(`   📸 Products with images: ${withImages}`);
+    console.log(`   🚫 Products without images: ${withoutImages}`);
+    
+    return {
+      success: true,
+      total: data.total || products.length,
+      products: products,
+      refinement: data.refinement || null,
+    };
+  } catch (error) {
+    console.error('❌ eBay search error:', error.message);
+    return {
+      success: false,
+      total: 0,
+      products: [],
+      error: error.message,
+    };
+  }
+}
+
+/**
+ * Search eBay with multiple keywords (individual searches only)
+ * Searches each keyword individually and combines results (no combined search)
+ * @param {string[]} keywords - Array of keywords (no limit)
+ * @param {number} productsPerKeyword - Number of products to fetch per keyword (default: 4)
+ * @returns {Promise<Object>} Combined search results with keyword tracking
+ */
 

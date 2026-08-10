@@ -1,6 +1,6 @@
 const DEFAULT_COMMISSION_RATE = 0.20;
 const RESERVED_CODES = new Set(['moodscout', 'admin', 'system', 'default', 'test', 'shopify']);
-import stripeService from './stripe-service.js';
+import * as stripeService from './stripe-service.js';
 
 function isValidConnectAccountId(value) {
   return typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());

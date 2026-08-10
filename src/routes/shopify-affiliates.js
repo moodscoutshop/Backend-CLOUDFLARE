@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import { requireFirebaseUser  } from '../middleware/verifyFirebaseUser.js';
-import shopifyAffiliateService from '../services/shopify-affiliate-service.js';
+import * as shopifyAffiliateService from '../services/shopify-affiliate-service.js';
 
-function createShopifyAffiliateRoutes(getClient) {
+
   const router = new Hono();
 
   router.post('/apply', requireFirebaseUser, async (c) => {

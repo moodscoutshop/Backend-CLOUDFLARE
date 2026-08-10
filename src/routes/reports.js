@@ -26,7 +26,7 @@ function rateLimited(ip) {
   return entry.count > REPORTS_PER_WINDOW;
 }
 
-function createReportRoutes(getClient) {
+
   const router = new Hono();
 
   router.post('/', async (c) => {
