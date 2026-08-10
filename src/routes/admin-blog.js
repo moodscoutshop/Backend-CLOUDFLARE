@@ -10,19 +10,12 @@
  * POST   /api/admin/blog/upload   — upload an image to Cloudinary, returns { url }
  */
 import { Hono } from 'hono';
-import multer from 'multer';
+
 import { verifyAdmin  } from '../middleware/verifyAdmin.js';
 import { uploadImageBuffer  } from '../services/upload-service.js';
 import logger from '../utils/logger.js';
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml'];
-    cb(allowed.includes(file.mimetype) ? null : new Error('Invalid image type'), allowed.includes(file.mimetype));
-  },
-});
+
 
 const VALID_STATUSES = ['draft', 'published', 'hidden'];
 
@@ -66,14 +59,19 @@ function normalizeTags(tags) {
   router.use(verifyAdmin);
 
   // ─── Image upload (cover + inline) ─────────────────────────────────────
-  router.post('/upload', upload.single('image'), async (c) => {
+  router.post('/upload', async (c) => {
     try {
-      if (!req.file) return c.json({ error: 'No image provided' }, 400);
-      const result = await uploadImageBuffer(req.file.buffer, { folder: 'moodscout/blog' });
-      c.json({ url: result.url, publicId: result.publicId, width: result.width, height: result.height });
+      const body = await c.req.parseBody();
+      const file = body['image'];
+      
+      if (!file || typeof file === 'string') return c.json({ error: 'No image provided' }, 400);
+      
+      const buffer = await file.arrayBuffer();
+      const result = await uploadImageBuffer(buffer, { folder: 'moodscout/blog' }, c.env);
+      return c.json({ url: result.url, publicId: result.publicId, width: result.width, height: result.height });
     } catch (error) {
       logger.error('❌ Blog image upload error:', error.message);
-      c.json({ error: error.message || 'Image upload failed' }, 500);
+      return c.json({ error: error.message || 'Image upload failed' }, 500);
     }
   });
 
