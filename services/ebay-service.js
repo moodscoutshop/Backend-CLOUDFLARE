@@ -192,12 +192,16 @@ async function searchEbay(query, limit = 10, options = {}) {
       console.log(`   thumbnailImages: ${JSON.stringify(firstItem.thumbnailImages)}`);
       console.log(`   additionalImages: ${JSON.stringify(firstItem.additionalImages)}`);
       console.log(`   price: ${JSON.stringify(firstItem.price)}`);
+      console.log(`   marketingPrice: ${JSON.stringify(firstItem.marketingPrice)}`);
       console.log(`   condition: ${firstItem.condition}`);
       console.log(`   seller: ${JSON.stringify(firstItem.seller)}`);
       console.log(`   shortDescription: ${firstItem.shortDescription?.substring(0, 100) || 'N/A'}`);
       console.log(`   categories: ${JSON.stringify(firstItem.categories)}`);
       console.log(`   categoryPath: ${firstItem.categoryPath}`);
       console.log(`   leafCategoryIds: ${JSON.stringify(firstItem.leafCategoryIds)}`);
+
+      const withMarketingPrice = data.itemSummaries.filter((item) => item.marketingPrice?.originalPrice).length;
+      console.log(`   items with marketingPrice.originalPrice: ${withMarketingPrice}/${data.itemSummaries.length}`);
     } else {
       console.log('\n⚠️ NO ITEMS RETURNED - Possible reasons:');
       console.log('   1. Sandbox mode has very limited test data (~100 items)');
@@ -231,6 +235,9 @@ async function searchEbay(query, limit = 10, options = {}) {
         console.log(`   Affiliate URL: ${affiliateUrl?.substring(0, 80)}...`);
       }
       
+      const original = item.marketingPrice?.originalPrice;
+      const originalPriceValue = original?.value != null ? parseFloat(original.value) : null;
+
       return {
         id: item.itemId,
         name: item.title,
@@ -240,6 +247,12 @@ async function searchEbay(query, limit = 10, options = {}) {
         price: item.price ? `${item.price.currency} ${item.price.value}` : null,
         priceValue: item.price?.value ? parseFloat(item.price.value) : null,
         priceCurrency: item.price?.currency || 'USD',
+        // Promotional "was" price from Browse marketingPrice (when present)
+        originalPrice: original ? `${original.currency || item.price?.currency || 'USD'} ${original.value}` : null,
+        originalPriceValue: Number.isFinite(originalPriceValue) ? originalPriceValue : null,
+        originalPriceCurrency: original?.currency || item.price?.currency || null,
+        discountPercentage: item.marketingPrice?.discountPercentage || null,
+        priceTreatment: item.marketingPrice?.priceTreatment || null,
         condition: item.condition,
         conditionId: item.conditionId,
         seller: item.seller?.username,
@@ -379,12 +392,20 @@ async function getItemDetails(itemId) {
 
     const item = await response.json();
 
+    const original = item.marketingPrice?.originalPrice;
+    const originalPriceValue = original?.value != null ? parseFloat(original.value) : null;
+
     return {
       success: true,
       id: item.itemId,
       name: item.title,
       description: item.description || item.shortDescription || '',
       price: item.price ? `${item.price.currency} ${item.price.value}` : null,
+      originalPrice: original ? `${original.currency || item.price?.currency || 'USD'} ${original.value}` : null,
+      originalPriceValue: Number.isFinite(originalPriceValue) ? originalPriceValue : null,
+      originalPriceCurrency: original?.currency || item.price?.currency || null,
+      discountPercentage: item.marketingPrice?.discountPercentage || null,
+      priceTreatment: item.marketingPrice?.priceTreatment || null,
       image: item.image?.imageUrl,
       images: item.additionalImages?.map(img => img.imageUrl) || [],
       condition: item.condition,

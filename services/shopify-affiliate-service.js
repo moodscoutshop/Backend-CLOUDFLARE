@@ -1,5 +1,10 @@
 const DEFAULT_COMMISSION_RATE = 0.20;
 const RESERVED_CODES = new Set(['moodscout', 'admin', 'system', 'default', 'test', 'shopify']);
+const stripeService = require('./stripe-service');
+
+function isValidConnectAccountId(value) {
+  return typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());
+}
 
 function normalizeCode(value) {
   return String(value || '').trim().toLowerCase();
@@ -362,6 +367,7 @@ async function getDeveloperDashboard(client, userId) {
     [userId],
   );
 
+  const withdrawal = await getDeveloperWithdrawalSummary(client, userId);
   return {
     code,
     applications: apps,
@@ -377,7 +383,90 @@ async function getDeveloperDashboard(client, userId) {
       entries: Number(row.entries || 0),
     })),
     shops: shopsResult.rows,
+    withdrawal,
   };
+}
+
+async function getDeveloperWithdrawalSummary(client, userId) {
+  const [earningsResult, withdrawnResult, settingResult, userResult] = await Promise.all([
+    client.query(`SELECT COALESCE(SUM(commission_amount), 0) AS total_earned FROM shopify_commission_ledger WHERE developer_user_id = $1 AND status != 'void'`, [userId]),
+    client.query(`SELECT COALESCE(SUM(amount), 0) AS total_withdrawn FROM shopify_developer_withdrawal_requests WHERE developer_user_id = $1 AND status IN ('approved', 'completed')`, [userId]),
+    client.query("SELECT value FROM shopify_affiliate_settings WHERE key = 'shopify_developer_min_withdrawal_amount'"),
+    client.query('SELECT stripe_account_id FROM users WHERE id = $1', [userId]),
+  ]);
+  const totalEarned = parseMoney(earningsResult.rows[0]?.total_earned);
+  const totalWithdrawn = parseMoney(withdrawnResult.rows[0]?.total_withdrawn);
+  const min = Number.parseFloat(settingResult.rows[0]?.value);
+  return {
+    total_earned: totalEarned,
+    total_withdrawn: totalWithdrawn,
+    available_balance: totalEarned - totalWithdrawn,
+    min_withdrawal_amount: Number.isFinite(min) ? min : 50,
+    has_connect_account: isValidConnectAccountId(userResult.rows[0]?.stripe_account_id),
+  };
+}
+
+async function requestDeveloperWithdrawal(client, { userId, amount }) {
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('A valid withdrawal amount is required.');
+  await assertApprovedDeveloper(client, userId);
+  const summary = await getDeveloperWithdrawalSummary(client, userId);
+  if (summary.available_balance < summary.min_withdrawal_amount) throw new Error(`Minimum withdrawal amount is $${summary.min_withdrawal_amount.toFixed(2)}. Your available balance is $${summary.available_balance.toFixed(2)}.`);
+  if (amount < summary.min_withdrawal_amount) throw new Error(`Minimum withdrawal amount is $${summary.min_withdrawal_amount.toFixed(2)}.`);
+  if (amount > summary.available_balance) throw new Error(`Requested amount ($${amount.toFixed(2)}) exceeds available balance ($${summary.available_balance.toFixed(2)}).`);
+
+  const pending = await client.query("SELECT id FROM shopify_developer_withdrawal_requests WHERE developer_user_id = $1 AND status = 'pending'", [userId]);
+  if (pending.rows.length) throw new Error('You already have a pending Shopify developer withdrawal request.');
+
+  const userResult = await client.query('SELECT withdrawal_approval_mode, stripe_account_id, email, display_name FROM users WHERE id = $1', [userId]);
+  const user = userResult.rows[0] || {};
+  if (!isValidConnectAccountId(user.stripe_account_id)) {
+    const error = new Error('Set up a payout method before requesting a withdrawal.'); error.code = 'payout_setup_required'; throw error;
+  }
+  const connectStatus = await stripeService.getAccountStatus(user.stripe_account_id.trim());
+  if (!connectStatus.payouts_enabled) {
+    const error = new Error('Complete your payout method setup before requesting a withdrawal.'); error.code = 'payout_setup_required'; throw error;
+  }
+  let mode = user.withdrawal_approval_mode || 'default';
+  if (mode === 'default') {
+    const global = await client.query("SELECT value FROM system_settings WHERE key = 'withdrawal_approval_mode'");
+    mode = global.rows[0]?.value === 'auto' ? 'auto' : 'manual';
+  }
+  let status = 'pending'; let transferId = null; let payoutId = null; let reference = null; let processedAt = null; let processedBy = null;
+  if (mode === 'auto') {
+    const payout = await stripeService.processStripeWithdrawal({ amount, destinationAccount: user.stripe_account_id.trim(), metadata: { program: 'shopify_developer', user_id: userId, user_email: user.email }, idempotencyKey: `shopify_developer_withdraw_${userId}_${Date.now()}` });
+    status = 'completed'; transferId = payout.transferId; payoutId = payout.payoutId; reference = `Stripe Auto Payout: ${payout.transferId}`; processedAt = new Date(); processedBy = 'system_auto_approval';
+  }
+  const result = await client.query(`INSERT INTO shopify_developer_withdrawal_requests (developer_user_id, amount, status, stripe_transfer_id, stripe_payout_id, payment_reference, processed_at, processed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [userId, amount, status, transferId, payoutId, reference, processedAt, processedBy]);
+  const withdrawal = result.rows[0];
+  await client.query(`INSERT INTO notifications (user_id, type, title, message, metadata) VALUES ($1,$2,$3,$4,$5)`, [userId, `shopify_developer_withdrawal_${status}`, status === 'completed' ? 'Developer Withdrawal Auto-Processed' : 'Developer Withdrawal Request Submitted', status === 'completed' ? `Your Shopify developer withdrawal of $${amount.toFixed(2)} was processed via Stripe.` : `Your Shopify developer withdrawal request for $${amount.toFixed(2)} is pending admin approval.`, JSON.stringify({ developer_withdrawal_id: withdrawal.id })]);
+  return withdrawal;
+}
+
+async function listDeveloperWithdrawals(client, { userId, status, limit = 50, offset = 0 } = {}) {
+  const params = []; let where = 'WHERE 1=1';
+  if (userId) { params.push(userId); where += ` AND wr.developer_user_id = $${params.length}`; }
+  if (status) { params.push(status); where += ` AND wr.status = $${params.length}`; }
+  params.push(limit, offset);
+  const result = await client.query(`SELECT wr.*, u.display_name AS developer_name, u.email AS developer_email, u.stripe_account_id FROM shopify_developer_withdrawal_requests wr JOIN users u ON u.id = wr.developer_user_id ${where} ORDER BY wr.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+  return result.rows;
+}
+
+async function processDeveloperWithdrawal(client, { withdrawalId, status, adminNotes, adminUsername, paymentReference }) {
+  if (!['approved', 'completed', 'rejected'].includes(status)) throw new Error('Invalid status');
+  const result = await client.query(`SELECT wr.*, u.stripe_account_id, u.email FROM shopify_developer_withdrawal_requests wr JOIN users u ON u.id = wr.developer_user_id WHERE wr.id = $1`, [withdrawalId]);
+  if (!result.rows.length) throw new Error('Shopify developer withdrawal request not found.');
+  const withdrawal = result.rows[0];
+  let transferId = withdrawal.stripe_transfer_id;
+  let payoutId = withdrawal.stripe_payout_id;
+  let finalStatus = status;
+  let reference = paymentReference || withdrawal.payment_reference;
+  if ((status === 'approved' || status === 'completed') && !transferId) {
+    const payout = await stripeService.processStripeWithdrawal({ amount: parseMoney(withdrawal.amount), destinationAccount: withdrawal.stripe_account_id, metadata: { program: 'shopify_developer', withdrawal_id: withdrawal.id, user_id: withdrawal.developer_user_id, user_email: withdrawal.email, admin_approved_by: adminUsername }, idempotencyKey: `shopify_developer_withdraw_admin_${withdrawal.id}_${Date.now()}` });
+    transferId = payout.transferId; payoutId = payout.payoutId; finalStatus = 'completed'; reference = reference || `Stripe Ref: ${payout.transferId}`;
+  }
+  await client.query(`UPDATE shopify_developer_withdrawal_requests SET status = $1, admin_notes = $2, processed_at = NOW(), processed_by = $3, payment_reference = $4, stripe_transfer_id = $5, stripe_payout_id = $6, updated_at = NOW() WHERE id = $7`, [finalStatus, adminNotes || null, adminUsername, reference || null, transferId, payoutId, withdrawalId]);
+  await client.query(`INSERT INTO notifications (user_id, type, title, message, metadata) VALUES ($1,$2,$3,$4,$5)`, [withdrawal.developer_user_id, `shopify_developer_withdrawal_${finalStatus}`, finalStatus === 'rejected' ? 'Developer Withdrawal Request Rejected' : 'Developer Withdrawal Completed', finalStatus === 'rejected' ? `Your Shopify developer withdrawal request for $${withdrawal.amount} was rejected. ${adminNotes || ''}` : `Your Shopify developer withdrawal of $${withdrawal.amount} was processed via Stripe. ${reference ? `Reference: ${reference}` : ''}`, JSON.stringify({ developer_withdrawal_id: withdrawalId })]);
+  return { withdrawal_id: withdrawalId, status: finalStatus, stripe_transfer_id: transferId };
 }
 
 async function listApplications(client, { status } = {}) {
@@ -527,6 +616,10 @@ module.exports = {
   markBillingState,
   recordSubscriptionCommission,
   getDeveloperDashboard,
+  getDeveloperWithdrawalSummary,
+  requestDeveloperWithdrawal,
+  listDeveloperWithdrawals,
+  processDeveloperWithdrawal,
   listApplications,
   reviewApplication,
   listDevelopers,

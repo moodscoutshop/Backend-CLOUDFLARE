@@ -26,8 +26,10 @@ const express = require('express');
 const { verifyFirebaseUser, requireFirebaseUser } = require('../middleware/verifyFirebaseUser');
 const referralService = require('../services/referral-service');
 const dataCache = require('../services/cache-service');
+const stripeService = require('../services/stripe-service');
 
 const router = express.Router();
+const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());
 
 function createReferralRoutes(getClient) {
 
@@ -237,7 +239,7 @@ function createReferralRoutes(getClient) {
       res.json({ success: true, application });
     } catch (error) {
       console.error('❌ Creator application error:', error.message);
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error.message, code: error.code });
     } finally {
       await client.end();
     }
@@ -340,7 +342,7 @@ function createReferralRoutes(getClient) {
       res.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Set creator code error:', error.message);
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error.message, code: error.code });
     } finally {
       await client.end();
     }
@@ -401,7 +403,98 @@ function createReferralRoutes(getClient) {
       res.json({ success: true, withdrawal });
     } catch (error) {
       console.error('❌ Withdrawal request error:', error.message);
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error.message, code: error.code });
+    } finally {
+      await client.end();
+    }
+  });
+
+  // Payout setup is deliberately available to both creators and approved Shopify developers.
+  // Stripe Express collects and maintains the user's bank details; MoodScout never receives them.
+  router.post('/payout/connect/onboard', requireFirebaseUser, async (req, res) => {
+    const client = await getClient();
+    try {
+      const allowedPaths = new Set(['/', '/app', '/creator/dashboard', '/developer/dashboard']);
+      const returnPath = allowedPaths.has(req.body?.returnPath) ? req.body.returnPath : '/';
+      const userResult = await client.query(
+        'SELECT id, email, display_name, role, stripe_account_id FROM users WHERE firebase_uid = $1',
+        [req.user.uid]
+      );
+      const user = userResult.rows[0];
+      if (!user) return res.status(404).json({ error: 'User not found.' });
+      if (!['creator', 'admin', 'developer'].includes(user.role)) {
+        const developerResult = await client.query(
+          "SELECT 1 FROM shopify_developer_applications WHERE user_id = $1 AND status = 'approved' LIMIT 1",
+          [user.id]
+        );
+        if (developerResult.rows.length === 0) {
+          return res.status(403).json({ error: 'Creator or approved Shopify developer access is required.' });
+        }
+      }
+
+      let accountId = isValidConnectAccountId(user.stripe_account_id) ? user.stripe_account_id.trim() : null;
+      if (!accountId && user.stripe_account_id) {
+        // Repair legacy manual entries such as the literal string "NULL".
+        await referralService.saveStripeAccount(client, { userId: user.id, stripeAccountId: null });
+      }
+      if (!accountId) {
+        const account = await stripeService.createConnectAccount({ email: user.email, name: user.display_name });
+        accountId = account.id;
+        await referralService.saveStripeAccount(client, { userId: user.id, stripeAccountId: accountId });
+      }
+
+      const configuredOrigin = process.env.FRONTEND_URL || req.get('origin');
+      if (!configuredOrigin) throw new Error('FRONTEND_URL must be configured for Stripe onboarding.');
+      const baseUrl = configuredOrigin.replace(/\/$/, '');
+      const callbackUrl = `${baseUrl}${returnPath}?settings=payment&connect=return`;
+      const link = await stripeService.createAccountLink({
+        accountId,
+        refreshUrl: `${baseUrl}${returnPath}?settings=payment&connect=refresh`,
+        returnUrl: callbackUrl,
+      });
+      res.json({ success: true, url: link.url });
+    } catch (error) {
+      console.error('Stripe Connect onboarding error:', error.message);
+      res.status(400).json({ error: error.message || 'Unable to start payout setup.' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  router.get('/payout/connect/status', requireFirebaseUser, async (req, res) => {
+    const client = await getClient();
+    try {
+      const result = await client.query('SELECT stripe_account_id FROM users WHERE firebase_uid = $1', [req.user.uid]);
+      const storedAccountId = result.rows[0]?.stripe_account_id;
+      const accountId = isValidConnectAccountId(storedAccountId) ? storedAccountId.trim() : null;
+      if (!accountId) {
+        if (storedAccountId) await client.query('UPDATE users SET stripe_account_id = NULL WHERE firebase_uid = $1', [req.user.uid]);
+        return res.json({ connected: false, payouts_enabled: false, details_submitted: false });
+      }
+      const status = await stripeService.getAccountStatus(accountId);
+      res.json({ connected: true, account_id: accountId, ...status });
+    } catch (error) {
+      console.error('Stripe Connect status error:', error.message);
+      res.status(400).json({ error: error.message || 'Unable to retrieve payout setup status.' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  // Stripe Express hosts the verified bank-account management experience.
+  router.post('/payout/connect/manage', requireFirebaseUser, async (req, res) => {
+    const client = await getClient();
+    try {
+      const result = await client.query('SELECT stripe_account_id FROM users WHERE firebase_uid = $1', [req.user.uid]);
+      const accountId = result.rows[0]?.stripe_account_id;
+      if (!isValidConnectAccountId(accountId)) {
+        return res.status(400).json({ error: 'Set up a payout method first.', code: 'payout_setup_required' });
+      }
+      const link = await stripeService.createExpressLoginLink(accountId.trim());
+      res.json({ success: true, url: link.url });
+    } catch (error) {
+      console.error('Stripe Express management link error:', error.message);
+      res.status(400).json({ error: error.message || 'Unable to open payout settings.' });
     } finally {
       await client.end();
     }
@@ -420,6 +513,21 @@ function createReferralRoutes(getClient) {
     } catch (error) {
       console.error('❌ List withdrawals error:', error.message);
       res.status(500).json({ error: 'Failed to list withdrawals' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  /**
+   * Save/update creator's Stripe payout account.
+   */
+  router.post('/creator/stripe-account', requireFirebaseUser, requireCreator, async (req, res) => {
+    const client = await getClient();
+    try {
+      return res.status(410).json({ error: 'Manual Stripe account linking is no longer supported. Use Stripe Connect onboarding.' });
+    } catch (error) {
+      console.error('❌ Save Stripe account error:', error.message);
+      res.status(500).json({ error: 'Failed to save Stripe account' });
     } finally {
       await client.end();
     }

@@ -83,7 +83,28 @@ const upload = multer({
 const PORT = process.env.PORT || 5000;
 
 // Middleware
-app.use(cors());
+// Explicit origins so browser CORS works even if a route errors mid-flight.
+// When the process crashes on boot (e.g. missing Firebase creds), no CORS
+// headers are sent at all — that is what browsers report as a "CORS error".
+const allowedOrigins = [
+  'https://www.moodscout.shop',
+  'https://moodscout.shop',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+if (process.env.FRONTEND_URL) {
+  allowedOrigins.push(String(process.env.FRONTEND_URL).replace(/\/$/, ''));
+}
+app.use(cors({
+  origin(origin, callback) {
+    // Allow non-browser clients (no Origin) and known frontends
+    if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV !== 'production') {
+      return callback(null, true);
+    }
+    return callback(null, allowedOrigins.includes(origin));
+  },
+  credentials: true,
+}));
 app.use('/webhooks', bodyParser.raw({ type: '*/*' }));
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
@@ -750,6 +771,11 @@ app.get('/api/search/stream', async (req, res) => {
               url: p.url,
               image: p.image,
               price: p.price,
+              originalPrice: p.originalPrice || null,
+              originalPriceValue: p.originalPriceValue ?? null,
+              originalPriceCurrency: p.originalPriceCurrency || null,
+              discountPercentage: p.discountPercentage || null,
+              priceTreatment: p.priceTreatment || null,
               search_query: p.search_query,
               // Placeholders - will be updated via streaming
               description: p.description || '',
@@ -892,6 +918,11 @@ app.get('/api/search/stream', async (req, res) => {
               price: p.price,
               priceValue: p.priceValue,
               priceCurrency: p.priceCurrency,
+              originalPrice: p.originalPrice || null,
+              originalPriceValue: p.originalPriceValue ?? null,
+              originalPriceCurrency: p.originalPriceCurrency || null,
+              discountPercentage: p.discountPercentage || null,
+              priceTreatment: p.priceTreatment || null,
               condition: p.condition,
               seller: p.seller,
               search_query: p.search_query,
@@ -995,6 +1026,11 @@ app.get('/api/search/stream', async (req, res) => {
             url: p.url,
             image: p.image,
             price: p.price,
+            originalPrice: p.originalPrice || null,
+            originalPriceValue: p.originalPriceValue ?? null,
+            originalPriceCurrency: p.originalPriceCurrency || null,
+            discountPercentage: p.discountPercentage || null,
+            priceTreatment: p.priceTreatment || null,
             search_query: p.search_query,
             description: p.description || '',
             match_score: null,
@@ -1113,6 +1149,11 @@ app.get('/api/search/stream', async (req, res) => {
             price: p.price,
             priceValue: p.priceValue,
             priceCurrency: p.priceCurrency,
+            originalPrice: p.originalPrice || null,
+            originalPriceValue: p.originalPriceValue ?? null,
+            originalPriceCurrency: p.originalPriceCurrency || null,
+            discountPercentage: p.discountPercentage || null,
+            priceTreatment: p.priceTreatment || null,
             condition: p.condition,
             seller: p.seller,
             search_query: p.search_query,
@@ -1363,6 +1404,11 @@ app.post('/api/search/stream-images', (req, res, next) => {
             price: p.price,
             priceValue: p.priceValue,
             priceCurrency: p.priceCurrency,
+            originalPrice: p.originalPrice || null,
+            originalPriceValue: p.originalPriceValue ?? null,
+            originalPriceCurrency: p.originalPriceCurrency || null,
+            discountPercentage: p.discountPercentage || null,
+            priceTreatment: p.priceTreatment || null,
             condition: p.condition,
             seller: p.seller,
             search_query: p.search_query,
@@ -1544,6 +1590,11 @@ app.post('/api/search/from-images', async (req, res) => {
           products: productsWithQuery.map(p => ({
             id: p.id, name: p.name, url: p.url, image: p.image, price: p.price,
             priceValue: p.priceValue, priceCurrency: p.priceCurrency, condition: p.condition,
+            originalPrice: p.originalPrice || null,
+            originalPriceValue: p.originalPriceValue ?? null,
+            originalPriceCurrency: p.originalPriceCurrency || null,
+            discountPercentage: p.discountPercentage || null,
+            priceTreatment: p.priceTreatment || null,
             seller: p.seller, search_query: p.search_query, description: p.description || '',
             categories: p.categories || [], match_score: null, score_breakdown: null
           })),
@@ -1644,6 +1695,11 @@ app.post('/api/search/from-keywords', async (req, res) => {
         products: productsWithQuery.map(p => ({
           id: p.id, name: p.name, url: p.url, image: p.image, price: p.price,
           priceValue: p.priceValue, priceCurrency: p.priceCurrency, condition: p.condition,
+          originalPrice: p.originalPrice || null,
+          originalPriceValue: p.originalPriceValue ?? null,
+          originalPriceCurrency: p.originalPriceCurrency || null,
+          discountPercentage: p.discountPercentage || null,
+          priceTreatment: p.priceTreatment || null,
           seller: p.seller, search_query: p.search_query, description: p.description || '',
           categories: p.categories || [], match_score: null, score_breakdown: null
         })),
@@ -2605,7 +2661,9 @@ const createBlogRoutes = require('./routes/blog');
 const createAdminBlogRoutes = require('./routes/admin-blog');
 const createReportRoutes = require('./routes/reports');
 const createAdminReportRoutes = require('./routes/admin-reports');
+const createStripeWebhookRoutes = require('./routes/webhooks/stripe');
 
+app.use('/api/webhooks/stripe', express.raw({ type: 'application/json' }), createStripeWebhookRoutes(getClient));
 app.use('/api/auth', createAuthRoutes(getClient));
 app.use('/api/shopify-affiliates', createShopifyAffiliateRoutes(getClient));
 app.use('/api/admin/shopify-affiliates', createAdminShopifyAffiliateRoutes(getClient));
@@ -2631,8 +2689,15 @@ app.post('/api/admin/migrate-referral', async (req, res) => {
     const path = require('path');
     const sql = fs.readFileSync(path.join(__dirname, 'database', 'referral-schema.sql'), 'utf8');
     await client.query(sql);
-    console.log('✅ Referral system tables created/updated');
-    res.json({ success: true, message: 'Referral system tables created successfully' });
+
+    const stripeMigrationPath = path.join(__dirname, 'database', 'stripe-schema-migration.sql');
+    if (fs.existsSync(stripeMigrationPath)) {
+      const stripeSql = fs.readFileSync(stripeMigrationPath, 'utf8');
+      await client.query(stripeSql);
+    }
+
+    console.log('✅ Referral system and Stripe tables created/updated');
+    res.json({ success: true, message: 'Referral and Stripe system tables created successfully' });
   } catch (error) {
     console.error('❌ Migration error:', error.message);
     res.status(500).json({ error: error.message });
@@ -2792,10 +2857,15 @@ process.on('SIGTERM', async () => {
 // Export for Vercel serverless
 module.exports = app;
 
-// Only listen if not in serverless environment
-if (process.env.NODE_ENV !== 'production') {
+// Only listen outside Vercel/serverless. (NODE_ENV=production alone is not
+// enough — local prod-like runs still need a listening server.)
+const isServerless =
+  process.env.VERCEL === '1' ||
+  process.env.VERCEL === 'true' ||
+  !!process.env.AWS_LAMBDA_FUNCTION_NAME;
+if (!isServerless) {
   app.listen(PORT, () => {
-    console.log(`🚀 Server running on http://localhost:${PORT}`);
-    console.log('📌 Node.js only - no Python dependency required');
+    console.log(`Server running on http://localhost:${PORT}`);
+    console.log('Node.js only - no Python dependency required');
   });
 }

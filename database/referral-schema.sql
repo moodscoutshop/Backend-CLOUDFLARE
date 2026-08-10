@@ -182,8 +182,16 @@ INSERT INTO system_settings (key, value, description) VALUES
   ('secondary_commission_rate', '0.10', 'Secondary referrer commission rate (0.10 = 10%)'),
   ('min_withdrawal_amount', '50.00', 'Minimum amount ($) required for withdrawal'),
   ('referral_code_cooldown_days', '90', 'Days before a creator can change their referral code'),
-  ('default_referral_code', 'moodscout', 'Default referral code for all users')
+  ('default_referral_code', 'moodscout', 'Default referral code for all users'),
+  ('withdrawal_approval_mode', 'manual', 'Global default withdrawal approval mode: manual or auto')
 ON CONFLICT (key) DO NOTHING;
+
+-- ─── 10b. Stripe Columns Migration ──────────────────────────────────────────
+ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_account_id VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS withdrawal_approval_mode VARCHAR(20) DEFAULT 'default';
+ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS stripe_transfer_id VARCHAR(255);
+ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS stripe_payout_id VARCHAR(255);
+
 
 
 -- ============================================================================

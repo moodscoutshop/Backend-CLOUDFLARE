@@ -1,31 +1,25 @@
 {
   "name": "moodscout-backend",
-  "version": "2.0.0",
-  "description": "Backend for MoodScout - Pinterest to Zart product matching",
-  "main": "server.js",
+  "version": "3.0.0",
+  "description": "Backend for MoodScout — Cloudflare Workers edition",
+  "type": "module",
+  "main": "src/index.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir=dist"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@sparticuz/chromium": "^126.0.0",
-    "bcrypt": "^6.0.0",
-    "cloudinary": "^2.10.0",
-    "cors": "^2.8.5",
-    "dotenv": "^16.3.1",
-    "express": "^4.18.2",
-    "firebase-admin": "^13.6.1",
-    "jsonwebtoken": "^9.0.3",
-    "multer": "^1.4.5-lts.1",
-    "node-fetch": "^2.7.0",
-    "pg": "^8.11.3",
-    "puppeteer-core": "^23.11.1",
-    "sharp": "^0.33.5"
+    "@neondatabase/serverless": "^0.10.4",
+    "bcryptjs": "^2.4.3",
+    "hono": "^4.13.1",
+    "jose": "^5.10.0",
+    "stripe": "^17.7.0"
   },
   "devDependencies": {
-    "nodemon": "^3.0.1"
+    "wrangler": "^3.80.0"
   }
 }

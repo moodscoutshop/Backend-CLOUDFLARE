@@ -64,6 +64,37 @@ function createShopifyAffiliateRoutes(getClient) {
     }
   });
 
+  router.get('/withdrawals', requireFirebaseUser, async (req, res) => {
+    const client = await getClient();
+    try {
+      const user = await shopifyAffiliateService.getUserByFirebaseUid(client, req.user.uid);
+      if (!user) return res.status(404).json({ error: 'User not found.' });
+      const withdrawals = await shopifyAffiliateService.listDeveloperWithdrawals(client, { userId: user.id });
+      res.json({ withdrawals });
+    } catch (error) {
+      console.error('[Shopify Affiliates] list withdrawals error:', error.message);
+      res.status(500).json({ error: 'Failed to load Shopify developer withdrawals.' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  router.post('/withdrawals', requireFirebaseUser, async (req, res) => {
+    const client = await getClient();
+    try {
+      const user = await shopifyAffiliateService.getUserByFirebaseUid(client, req.user.uid);
+      if (!user) return res.status(404).json({ error: 'User not found.' });
+      const amount = Number.parseFloat(req.body?.amount);
+      const withdrawal = await shopifyAffiliateService.requestDeveloperWithdrawal(client, { userId: user.id, amount });
+      res.json({ success: true, withdrawal });
+    } catch (error) {
+      console.error('[Shopify Affiliates] withdrawal error:', error.message);
+      res.status(400).json({ error: error.message, code: error.code });
+    } finally {
+      await client.end();
+    }
+  });
+
   router.get('/code', requireFirebaseUser, async (req, res) => {
     const client = await getClient();
     try {

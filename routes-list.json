@@ -1,0 +1,582 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/search/stream",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/search/stream-images",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/search/from-images",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/search/from-keywords",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/product/relevance",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/search/db-fuzzy",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/search/deep-fetch",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify/usage",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify/referral/current",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/referral/validate",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/referral/attribution",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/billing-status",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/schedule-downgrade",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/usage/increment",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify/uninstall-cleanup",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/waitlist",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/waitlist",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/waitlist/count",
+    "file": "server.js"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/waitlist/:email",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/unified-search",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/waitlisters",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/debug/connection",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/search",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/search_by_image",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/migrate-referral",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/migrate-shopify-affiliates",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/migrate-blog",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/migrate-error-reports",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/health",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/debug/deploy",
+    "file": "server.js"
+  },
+  {
+    "method": "GET",
+    "path": "/",
+    "file": "server.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/blog/upload",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/blog/",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/blog/:id",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/blog/",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/blog/:id",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/admin/blog/:id/status",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/blog/:id",
+    "file": "routes/admin-blog.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/reports/",
+    "file": "routes/admin-reports.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/reports/stats",
+    "file": "routes/admin-reports.js"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/admin/reports/:id",
+    "file": "routes/admin-reports.js"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/reports/:id",
+    "file": "routes/admin-reports.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/shopify-affiliates/applications",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/shopify-affiliates/applications/:id",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/shopify-affiliates/developers",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/shopify-affiliates/developers/:userId/commission",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/shopify-affiliates/attributions",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/shopify-affiliates/attributions/:shopDomain",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/shopify-affiliates/ledger",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/shopify-affiliates/ledger/manual",
+    "file": "routes/admin-shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/overview",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/users",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/users/:id/history",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/analytics",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/cache/clear",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/logs",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/users/:id/role",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/applications",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/applications/:id",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/transactions",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/transactions/import",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/transactions/summary",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/epn/reports",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/withdrawals",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/users/:id/withdrawal-mode",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/withdrawals/:id",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/withdrawals/approve-all",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/developer-withdrawals",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/developer-withdrawals/:id",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/referral-overview",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/influencers",
+    "file": "routes/admin.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/sync",
+    "file": "routes/auth.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/me",
+    "file": "routes/auth.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/admin/login",
+    "file": "routes/auth.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/admin/verify",
+    "file": "routes/auth.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/blog/",
+    "file": "routes/blog.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/blog/nav",
+    "file": "routes/blog.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/blog/:slug",
+    "file": "routes/blog.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/settings",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/referral/settings",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/modal-seen",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/migrate",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/verify/:code",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/apply",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/applications",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/creator/code",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/referral/creator/code",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/creator/earnings",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/creator/chart",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/creator/withdraw",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/payout/connect/onboard",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/payout/connect/status",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/payout/connect/manage",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/creator/withdrawals",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/creator/stripe-account",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/notifications",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/referral/notifications/read",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/referral/profile",
+    "file": "routes/referral.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/reports/",
+    "file": "routes/reports.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify-affiliates/apply",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify-affiliates/applications",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify-affiliates/dashboard",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify-affiliates/withdrawals",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shopify-affiliates/withdrawals",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shopify-affiliates/code",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/shopify-affiliates/code",
+    "file": "routes/shopify-affiliates.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/customers/data_request",
+    "file": "routes/webhooks/compliance.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/customers/redact",
+    "file": "routes/webhooks/compliance.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/shop/redact",
+    "file": "routes/webhooks/compliance.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/sync",
+    "file": "routes/webhooks/products.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/create",
+    "file": "routes/webhooks/products.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/update",
+    "file": "routes/webhooks/products.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/delete",
+    "file": "routes/webhooks/products.js"
+  },
+  {
+    "method": "POST",
+    "path": "/webhooks/",
+    "file": "routes/webhooks/stripe.js"
+  }
+]

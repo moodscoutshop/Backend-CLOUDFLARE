@@ -23,6 +23,7 @@
 const express = require('express');
 const { verifyAdmin } = require('../middleware/verifyAdmin');
 const referralService = require('../services/referral-service');
+const shopifyAffiliateService = require('../services/shopify-affiliate-service');
 const epnService = require('../services/epn-service');
 const dataCache = require('../services/cache-service');
 
@@ -380,6 +381,25 @@ function createAdminRoutes(getClient) {
     }
   });
 
+  // Update user's withdrawal approval mode ('default', 'auto', 'manual')
+  router.put('/users/:id/withdrawal-mode', async (req, res) => {
+    const client = await getClient();
+    try {
+      const { mode } = req.body;
+      const result = await referralService.updateUserWithdrawalMode(client, {
+        userId: parseInt(req.params.id),
+        mode,
+      });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      console.error('❌ Update user withdrawal mode error:', error.message);
+      res.status(400).json({ error: error.message });
+    } finally {
+      await client.end();
+    }
+  });
+
+  // Individual withdrawal approval / payment
   router.put('/withdrawals/:id', async (req, res) => {
     const client = await getClient();
     try {
@@ -399,6 +419,57 @@ function createAdminRoutes(getClient) {
       await client.end();
     }
   });
+
+  // Batch approve ALL pending withdrawal requests via Stripe
+  router.post('/withdrawals/approve-all', async (req, res) => {
+    const client = await getClient();
+    try {
+      const { withdrawalIds, adminNotes } = req.body;
+      const result = await referralService.processBatchWithdrawals(client, {
+        withdrawalIds,
+        adminUsername: req.admin?.username || 'admin',
+        adminNotes: adminNotes || 'Batch approved by admin',
+      });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      console.error('❌ Approve all withdrawals error:', error.message);
+      res.status(500).json({ error: 'Failed to batch approve withdrawals' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  // Shopify developer affiliate withdrawals are a separate payout program and table.
+  router.get('/developer-withdrawals', async (req, res) => {
+    const client = await getClient();
+    try {
+      const withdrawals = await shopifyAffiliateService.listDeveloperWithdrawals(client, { status: req.query.status || null });
+      res.json({ withdrawals });
+    } catch (error) {
+      console.error('List Shopify developer withdrawals error:', error.message);
+      res.status(500).json({ error: 'Failed to list Shopify developer withdrawals.' });
+    } finally {
+      await client.end();
+    }
+  });
+
+  router.put('/developer-withdrawals/:id', async (req, res) => {
+    const client = await getClient();
+    try {
+      const { status, adminNotes, paymentReference } = req.body;
+      const result = await shopifyAffiliateService.processDeveloperWithdrawal(client, {
+        withdrawalId: Number.parseInt(req.params.id, 10), status, adminNotes,
+        adminUsername: req.admin?.username || 'admin', paymentReference,
+      });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      console.error('Process Shopify developer withdrawal error:', error.message);
+      res.status(400).json({ error: error.message });
+    } finally {
+      await client.end();
+    }
+  });
+
 
   // ─── System Settings ───────────────────────────────────────────
   router.get('/settings', async (req, res) => {

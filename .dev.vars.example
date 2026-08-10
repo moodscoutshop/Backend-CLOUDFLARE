@@ -1,0 +1,42 @@
+# ── Cloudflare Workers Local Dev Secrets ──────────────────────
+# Copy this file to .dev.vars and fill in your values.
+# .dev.vars is gitignored and used by `wrangler dev` for local secrets.
+
+# ── Database (Neon PostgreSQL) ────────────────────────────────
+DB_CONNECTION_STRING=postgresql://neondb_owner:xxxxx@ep-xxxxx.neon.tech/neondb?sslmode=require
+
+# ── AI / Vision ───────────────────────────────────────────────
+OPENROUTER_API_KEY=sk-or-v1-xxxxx
+
+# ── eBay API ──────────────────────────────────────────────────
+EBAY_APP_ID=
+EBAY_CERT_ID=
+EBAY_CAMPAIGN_ID=
+
+# ── eBay Partner Network ──────────────────────────────────────
+EPN_ACCOUNT_SID=
+EPN_AUTH_TOKEN=
+
+# ── Admin Auth ────────────────────────────────────────────────
+ADMIN_JWT_SECRET=
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD_HASH=
+
+# ── Internal API Token ────────────────────────────────────────
+MOODSCOUT_INTERNAL_API_TOKEN=
+
+# ── Stripe ────────────────────────────────────────────────────
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PUBLISHABLE_KEY=pk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+
+# ── Shopify ───────────────────────────────────────────────────
+SHOPIFY_API_SECRET=
+
+# ── Cloudinary (blog image uploads) ──────────────────────────
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+
+# ── Firebase (token verification) ─────────────────────────────
+FIREBASE_PROJECT_ID=

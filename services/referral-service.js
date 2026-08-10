@@ -12,6 +12,12 @@
  */
 
 const DEFAULT_REFERRAL_CODE = 'moodscout';
+const stripeService = require('./stripe-service');
+
+function isValidConnectAccountId(value) {
+  return typeof value === 'string' && /^acct_[A-Za-z0-9]+$/.test(value.trim());
+}
+
 
 // ============================================================================
 // REFERRAL SETTINGS (for normal users — both logged-in and guest)
@@ -573,6 +579,10 @@ async function processCommissions(client, creatorUserId) {
  * Get creator earnings summary.
  */
 async function getCreatorEarnings(client, creatorUserId) {
+  const [settingsResult, userResult] = await Promise.all([
+    client.query("SELECT value FROM system_settings WHERE key = 'min_withdrawal_amount'"),
+    client.query('SELECT stripe_account_id FROM users WHERE id = $1', [creatorUserId]),
+  ]);
   // Total earnings
   const earningsResult = await client.query(
     `SELECT
@@ -626,6 +636,9 @@ async function getCreatorEarnings(client, creatorUserId) {
 
   const earnings = earningsResult.rows[0];
   const totalWithdrawn = parseFloat(withdrawnResult.rows[0].total_withdrawn);
+  const minWithdrawalAmount = Number.parseFloat(settingsResult.rows[0]?.value);
+  const rawStripeAccountId = userResult.rows[0]?.stripe_account_id;
+  const stripeAccountId = isValidConnectAccountId(rawStripeAccountId) ? rawStripeAccountId.trim() : null;
 
   return {
     total_earned: parseFloat(earnings.total_earned),
@@ -636,6 +649,9 @@ async function getCreatorEarnings(client, creatorUserId) {
     available_balance: parseFloat(earnings.total_earned) - totalWithdrawn,
     active_referral_users: activeUsers,
     referral_code: referralCode,
+    min_withdrawal_amount: Number.isFinite(minWithdrawalAmount) ? minWithdrawalAmount : 50.00,
+    stripe_account_id: stripeAccountId,
+    has_connect_account: Boolean(stripeAccountId),
     monthly_earnings: monthlyResult.rows,
   };
 }
@@ -696,7 +712,8 @@ async function listInfluencers(client) {
   // Fetch all creators with their referral code and active referral setting
   const result = await client.query(
     `SELECT
-       u.id, u.display_name, u.email, u.created_at,
+       u.id, u.display_name, u.email, u.created_at, u.withdrawal_approval_mode,
+       u.stripe_account_id,
        crc.referral_code, crc.last_changed_at, crc.cooldown_days, crc.is_active,
        urs.referral_code AS active_referral_code
      FROM users u
@@ -780,6 +797,8 @@ async function listInfluencers(client) {
       secondary_total:         parseFloat(e.secondary_total || 0),
       grand_total:             parseFloat(e.grand_total     || 0),
       joined_at:               row.created_at,
+      withdrawal_approval_mode: row.withdrawal_approval_mode || 'default',
+      has_connect_account:     isValidConnectAccountId(row.stripe_account_id),
     });
   }
 
@@ -788,10 +807,36 @@ async function listInfluencers(client) {
 
 
 // ============================================================================
+// STRIPE ACCOUNT & WITHDRAWAL APPROVAL MODES
+// ============================================================================
+
+async function saveStripeAccount(client, { userId, stripeAccountId }) {
+  await client.query(
+    'UPDATE users SET stripe_account_id = $1 WHERE id = $2',
+    [stripeAccountId, userId]
+  );
+  return { userId, stripe_account_id: stripeAccountId };
+}
+
+async function updateUserWithdrawalMode(client, { userId, mode }) {
+  if (!['default', 'auto', 'manual'].includes(mode)) {
+    throw new Error('Invalid withdrawal mode. Must be default, auto, or manual.');
+  }
+  await client.query(
+    'UPDATE users SET withdrawal_approval_mode = $1 WHERE id = $2',
+    [mode, userId]
+  );
+  return { userId, withdrawal_approval_mode: mode };
+}
+
+// ============================================================================
 // WITHDRAWAL REQUESTS
 // ============================================================================
 
 async function requestWithdrawal(client, { creatorUserId, amount }) {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('A valid withdrawal amount is required.');
+  }
   // Check minimum withdrawal amount
   const minResult = await client.query(
     "SELECT value FROM system_settings WHERE key = 'min_withdrawal_amount'"
@@ -803,6 +848,10 @@ async function requestWithdrawal(client, { creatorUserId, amount }) {
 
   if (earnings.available_balance < minAmount) {
     throw new Error(`Minimum withdrawal amount is $${minAmount.toFixed(2)}. Your available balance is $${earnings.available_balance.toFixed(2)}.`);
+  }
+
+  if (amount < minAmount) {
+    throw new Error(`Minimum withdrawal amount is $${minAmount.toFixed(2)}.`);
   }
 
   if (amount > earnings.available_balance) {
@@ -818,32 +867,106 @@ async function requestWithdrawal(client, { creatorUserId, amount }) {
     throw new Error('You already have a pending withdrawal request.');
   }
 
+  // Determine effective withdrawal approval mode (User mode overrides Global mode if user mode != 'default')
+  const userResult = await client.query(
+    'SELECT withdrawal_approval_mode, stripe_account_id, email, display_name FROM users WHERE id = $1',
+    [creatorUserId]
+  );
+  const userRow = userResult.rows[0] || {};
+  if (!isValidConnectAccountId(userRow.stripe_account_id)) {
+    const error = new Error('Set up a payout method before requesting a withdrawal.');
+    error.code = 'payout_setup_required';
+    throw error;
+  }
+  const connectStatus = await stripeService.getAccountStatus(userRow.stripe_account_id.trim());
+  if (!connectStatus.payouts_enabled) {
+    const error = new Error('Complete your payout method setup before requesting a withdrawal.');
+    error.code = 'payout_setup_required';
+    throw error;
+  }
+  let effectiveMode = userRow.withdrawal_approval_mode || 'default';
+
+  if (effectiveMode === 'default') {
+    const globalModeResult = await client.query(
+      "SELECT value FROM system_settings WHERE key = 'withdrawal_approval_mode'"
+    );
+    effectiveMode = globalModeResult.rows[0]?.value === 'auto' ? 'auto' : 'manual';
+  }
+
+  let status = 'pending';
+  let stripeTransferId = null;
+  let stripePayoutId = null;
+  let paymentReference = null;
+  let processedAt = null;
+  let processedBy = null;
+
+  if (effectiveMode === 'auto') {
+    // Process Stripe payout automatically
+    const stripeRes = await stripeService.processStripeWithdrawal({
+      amount,
+      destinationAccount: userRow.stripe_account_id || null,
+      metadata: {
+        user_id: creatorUserId,
+        user_email: userRow.email,
+        user_name: userRow.display_name,
+        auto_approved: true,
+      },
+      idempotencyKey: `withdraw_auto_${creatorUserId}_${Date.now()}`,
+    });
+
+    status = 'completed';
+    stripeTransferId = stripeRes.transferId;
+    stripePayoutId = stripeRes.payoutId;
+    paymentReference = `Stripe Auto Payout: ${stripeRes.transferId}`;
+    processedAt = new Date();
+    processedBy = 'system_auto_approval';
+  }
+
   const result = await client.query(
-    `INSERT INTO withdrawal_requests (creator_user_id, amount)
-     VALUES ($1, $2) RETURNING *`,
-    [creatorUserId, amount]
+    `INSERT INTO withdrawal_requests
+       (creator_user_id, amount, status, stripe_transfer_id, stripe_payout_id, payment_reference, processed_at, processed_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+    [creatorUserId, amount, status, stripeTransferId, stripePayoutId, paymentReference, processedAt, processedBy]
   );
 
-  return result.rows[0];
+  const wr = result.rows[0];
+
+  // Send notification to user
+  const notifTitle = status === 'completed' ? 'Withdrawal Auto-Processed' : 'Withdrawal Request Submitted';
+  const notifMessage = status === 'completed'
+    ? `Your withdrawal of $${amount.toFixed(2)} was automatically approved and processed via Stripe.`
+    : `Your withdrawal request for $${amount.toFixed(2)} is pending admin approval.`;
+
+  await client.query(
+    `INSERT INTO notifications (user_id, type, title, message, metadata)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [creatorUserId, `withdrawal_${status}`, notifTitle, notifMessage, JSON.stringify({ withdrawal_id: wr.id })]
+  );
+
+  return wr;
 }
 
 async function listWithdrawals(client, { creatorUserId, status, limit = 50, offset = 0 }) {
-  let query = 'SELECT * FROM withdrawal_requests WHERE 1=1';
+  let query = `
+    SELECT wr.*, u.display_name AS creator_name, u.email AS creator_email, u.stripe_account_id, u.withdrawal_approval_mode
+    FROM withdrawal_requests wr
+    JOIN users u ON u.id = wr.creator_user_id
+    WHERE 1=1`;
   const params = [];
   let paramIdx = 1;
 
   if (creatorUserId) {
-    query += ` AND creator_user_id = $${paramIdx}`;
+    query += ` AND wr.creator_user_id = $${paramIdx}`;
     params.push(creatorUserId);
     paramIdx++;
   }
   if (status) {
-    query += ` AND status = $${paramIdx}`;
+    query += ` AND wr.status = $${paramIdx}`;
     params.push(status);
     paramIdx++;
   }
 
-  query += ` ORDER BY created_at DESC LIMIT $${paramIdx} OFFSET $${paramIdx + 1}`;
+  query += ` ORDER BY wr.created_at DESC LIMIT $${paramIdx} OFFSET $${paramIdx + 1}`;
   params.push(limit, offset);
 
   const result = await client.query(query, params);
@@ -856,35 +979,102 @@ async function processWithdrawal(client, { withdrawalId, status, adminNotes, adm
   }
 
   const wrResult = await client.query(
-    'SELECT * FROM withdrawal_requests WHERE id = $1',
+    `SELECT wr.*, u.stripe_account_id, u.email, u.display_name
+     FROM withdrawal_requests wr
+     JOIN users u ON u.id = wr.creator_user_id
+     WHERE wr.id = $1`,
     [withdrawalId]
   );
   if (wrResult.rows.length === 0) throw new Error('Withdrawal request not found');
 
+  const wr = wrResult.rows[0];
+  let stripeTransferId = wr.stripe_transfer_id;
+  let stripePayoutId = wr.stripe_payout_id;
+  let finalPaymentRef = paymentReference || wr.payment_reference;
+  let finalStatus = status;
+
+  if ((status === 'approved' || status === 'completed') && !stripeTransferId) {
+    // Process payment via Stripe
+    const stripeRes = await stripeService.processStripeWithdrawal({
+      amount: parseFloat(wr.amount),
+      destinationAccount: wr.stripe_account_id || null,
+      metadata: {
+        withdrawal_id: wr.id,
+        user_id: wr.creator_user_id,
+        user_email: wr.email,
+        admin_approved_by: adminUsername,
+      },
+      idempotencyKey: `withdraw_admin_${wr.id}_${Date.now()}`,
+    });
+
+    stripeTransferId = stripeRes.transferId;
+    stripePayoutId = stripeRes.payoutId;
+    finalStatus = 'completed';
+    finalPaymentRef = finalPaymentRef || `Stripe Ref: ${stripeRes.transferId}`;
+  }
+
   await client.query(
     `UPDATE withdrawal_requests
-     SET status = $1, admin_notes = $2, processed_at = NOW(), processed_by = $3, payment_reference = $4
-     WHERE id = $5`,
-    [status, adminNotes || null, adminUsername, paymentReference || null, withdrawalId]
+     SET status = $1, admin_notes = $2, processed_at = NOW(), processed_by = $3,
+         payment_reference = $4, stripe_transfer_id = $5, stripe_payout_id = $6
+     WHERE id = $7`,
+    [finalStatus, adminNotes || null, adminUsername, finalPaymentRef || null, stripeTransferId, stripePayoutId, withdrawalId]
   );
 
   // Notify the creator
-  const wr = wrResult.rows[0];
-  const title = status === 'rejected'
+  const title = finalStatus === 'rejected'
     ? 'Withdrawal Request Rejected'
-    : `Withdrawal ${status === 'completed' ? 'Completed' : 'Approved'}`;
-  const message = status === 'rejected'
+    : `Withdrawal ${finalStatus === 'completed' ? 'Completed' : 'Approved'}`;
+  const message = finalStatus === 'rejected'
     ? `Your withdrawal request for $${wr.amount} has been rejected. ${adminNotes || ''}`
-    : `Your withdrawal request for $${wr.amount} has been ${status}. ${paymentReference ? 'Reference: ' + paymentReference : ''}`;
+    : `Your withdrawal request for $${wr.amount} has been ${finalStatus} via Stripe. ${finalPaymentRef ? 'Reference: ' + finalPaymentRef : ''}`;
 
   await client.query(
     `INSERT INTO notifications (user_id, type, title, message, metadata)
      VALUES ($1, $2, $3, $4, $5)`,
-    [wr.creator_user_id, `withdrawal_${status}`, title, message, JSON.stringify({ withdrawal_id: withdrawalId })]
+    [wr.creator_user_id, `withdrawal_${finalStatus}`, title, message, JSON.stringify({ withdrawal_id: withdrawalId })]
   );
 
-  return { withdrawal_id: withdrawalId, status };
+  return { withdrawal_id: withdrawalId, status: finalStatus, stripe_transfer_id: stripeTransferId };
 }
+
+/**
+ * Batch approve all (or specific) pending withdrawal requests via Stripe.
+ */
+async function processBatchWithdrawals(client, { withdrawalIds = null, adminUsername = 'admin', adminNotes = 'Batch approved by admin' }) {
+  let pendingQuery = "SELECT id FROM withdrawal_requests WHERE status = 'pending'";
+  const params = [];
+
+  if (Array.isArray(withdrawalIds) && withdrawalIds.length > 0) {
+    pendingQuery += ' AND id = ANY($1::int[])';
+    params.push(withdrawalIds);
+  }
+
+  const pendingResult = await client.query(pendingQuery, params);
+  const results = [];
+
+  for (const row of pendingResult.rows) {
+    try {
+      const res = await processWithdrawal(client, {
+        withdrawalId: row.id,
+        status: 'completed',
+        adminNotes,
+        adminUsername,
+      });
+      results.push({ id: row.id, success: true, ...res });
+    } catch (err) {
+      results.push({ id: row.id, success: false, error: err.message });
+    }
+  }
+
+  return {
+    total_processed: results.length,
+    successful: results.filter(r => r.success).length,
+    failed: results.filter(r => !r.success).length,
+    details: results,
+  };
+}
+
 
 
 // ============================================================================
@@ -943,6 +1133,9 @@ module.exports = {
   requestWithdrawal,
   listWithdrawals,
   processWithdrawal,
+  processBatchWithdrawals,
+  saveStripeAccount,
+  updateUserWithdrawalMode,
   // System settings
   getSystemSettings,
   updateSystemSetting,

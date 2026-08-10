@@ -24,4 +24,11 @@ Thumbs.db
 dist/
 build/
 
-.env
+# Archives
+*.zip
+
+# Firebase service account (sensitive credentials)
+service-account.json
+
+# Pinterest downloads (runtime data)
+pinterest_downloads/
