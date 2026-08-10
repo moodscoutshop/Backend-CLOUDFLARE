@@ -26,7 +26,7 @@ const upload = multer({
 
 const VALID_STATUSES = ['draft', 'published', 'hidden'];
 
-
+function slugify(str) {
   return String(str || '')
     .toLowerCase()
     .trim()
@@ -36,12 +36,12 @@ const VALID_STATUSES = ['draft', 'published', 'hidden'];
     .slice(0, 200) || `post-${Date.now()}`;
 }
 
-
+function estimateReadTime(markdown) {
   const words = String(markdown || '').trim().split(/\s+/).filter(Boolean).length;
   return Math.max(1, Math.round(words / 200));
 }
 
-async 
+async function ensureUniqueSlug(client, baseSlug, excludeId = null) {
   let slug = baseSlug;
   let n = 1;
   // eslint-disable-next-line no-constant-condition
@@ -55,13 +55,13 @@ async
   }
 }
 
-
+function normalizeTags(tags) {
   if (Array.isArray(tags)) return tags.map((t) => String(t).trim()).filter(Boolean);
   if (typeof tags === 'string') return tags.split(',').map((t) => t.trim()).filter(Boolean);
   return [];
 }
 
-
+function createAdminBlogRoutes(getClient) {
   const router = new Hono();
   router.use(verifyAdmin);
 

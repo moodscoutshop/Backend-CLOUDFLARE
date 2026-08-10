@@ -7,7 +7,7 @@
 import { Hono } from 'hono';
 import stripeService from '../../services/stripe-service.js';
 
-
+function createStripeWebhookRouter(getClient) {
   const router = new Hono();
 
   router.post('/', async (c) => {

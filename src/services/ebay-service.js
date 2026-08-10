@@ -395,6 +395,125 @@ export async function searchProductsHybridByKeywords({
   keywords,
   productsPerKeyword = 4,
   keywordOffsetMap = {},
+}) {
+  const normalizedKeywords = normalizeSearchKeywords(keywords);
+  const perKeywordLimit = Number.isFinite(Number(productsPerKeyword))
+    ? Math.max(1, Number(productsPerKeyword))
+    : 4;
+
+  if (normalizedKeywords.length === 0) {
+    return { success: false, total: 0, products: [], error: 'No keywords provided' };
+  }
+
+  const normalizedShop = String(shop || '').trim().toLowerCase();
+  const canUseDb = isShopifyDbSearchEnabled() && !!normalizedShop;
+
+  // Keep the existing eBay pipeline unchanged whenever DB mode is off.
+  if (!canUseDb) {
+    return searchEbayWithKeywords(normalizedKeywords, perKeywordLimit);
+  }
+
+  const allProducts = [];
+  const seenIds = new Set();
+  const keywordResults = {};
+
+  for (const keyword of normalizedKeywords) {
+    const offset = getKeywordOffset(keywordOffsetMap, keyword);
+    let dbResults = [];
+
+    try {
+      dbResults = await searchProductsFromDB({
+        shop: normalizedShop,
+        keywords: [keyword],
+        limit: perKeywordLimit,
+        offset,
+      });
+    } catch (error) {
+      console.warn(`[Search] DB search failed for "${keyword}": ${error.message}`);
+      dbResults = [];
+    }
+
+    let keywordProducts = dbResults.map((product) => ({
+      ...product,
+      search_query: product.search_query || keyword,
+    }));
+
+    if (dbResults.length > 0) {
+      console.log('[Search] Using DB results', {
+        keyword,
+        count: dbResults.length,
+        offset,
+      });
+    }
+
+    const fallbackNeeded = dbResults.length < perKeywordLimit;
+    if (fallbackNeeded) {
+      console.log('[Search] Falling back to original pipeline', {
+        keyword,
+        reason: dbResults.length === 0 ? 'empty_db' : 'insufficient_db',
+        dbCount: dbResults.length,
+        requested: perKeywordLimit,
+      });
+
+      const fallbackLimit = perKeywordLimit - dbResults.length;
+      if (fallbackLimit > 0) {
+        const fallbackResult = await searchEbay(keyword, fallbackLimit);
+        if (fallbackResult.success) {
+          const existingKeywordKeys = new Set(
+            keywordProducts
+              .map((product) => product.id || product.url)
+              .filter(Boolean),
+          );
+
+          for (const product of (fallbackResult.products || [])) {
+            const productKey = product.id || product.url;
+            if (productKey && existingKeywordKeys.has(productKey)) {
+              continue;
+            }
+
+            if (productKey) {
+              existingKeywordKeys.add(productKey);
+            }
+
+            keywordProducts.push({
+              ...product,
+              search_query: product.search_query || keyword,
+            });
+
+            if (keywordProducts.length >= perKeywordLimit) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    keywordResults[keyword] = {
+      success: keywordProducts.length > 0,
+      count: keywordProducts.length,
+      source: dbResults.length === 0
+        ? 'fallback'
+        : (fallbackNeeded ? 'hybrid' : 'db'),
+    };
+
+    for (const product of keywordProducts) {
+      const productKey = product.id || product.url;
+      if (productKey && seenIds.has(productKey)) {
+        continue;
+      }
+      if (productKey) {
+        seenIds.add(productKey);
+      }
+      allProducts.push(product);
+    }
+  }
+
+  return {
+    success: true,
+    total: allProducts.length,
+    products: allProducts,
+    keywordResults,
+  };
 }
 
 export function isShopifyDbSearchEnabled() {

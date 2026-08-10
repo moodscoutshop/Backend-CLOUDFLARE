@@ -38,7 +38,7 @@ const originalLog = console.log;
 const originalError = console.error;
 const originalWarn = console.warn;
 
-
+function captureLog(level, args) {
   const entry = {
     timestamp: new Date().toISOString(),
     level,
@@ -55,7 +55,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
 /**
  * Initialize admin routes
  */
-
+function createAdminRoutes(getClient) {
   // ALL admin routes require admin verification
   router.use(verifyAdmin);
 

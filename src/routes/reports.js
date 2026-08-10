@@ -14,7 +14,7 @@ const WINDOW_MS = 60 * 1000;
 const REPORTS_PER_WINDOW = 10;
 const hits = new Map();
 
-
+function rateLimited(ip) {
   const now = Date.now();
   const entry = hits.get(ip) || { count: 0, start: now };
   if (now - entry.start > WINDOW_MS) {
@@ -26,7 +26,7 @@ const hits = new Map();
   return entry.count > REPORTS_PER_WINDOW;
 }
 
-
+function createReportRoutes(getClient) {
   const router = new Hono();
 
   router.post('/', async (c) => {

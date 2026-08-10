@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { verifyAdmin  } from '../middleware/verifyAdmin.js';
 import shopifyAffiliateService from '../services/shopify-affiliate-service.js';
 
-
+function createAdminShopifyAffiliateRoutes(getClient) {
   const router = new Hono();
   router.use(verifyAdmin);
 

@@ -4,7 +4,7 @@ import { syncAllProducts,
   deleteProduct,
  } from '../../services/shopifyProductSync.js';
 
-
+function parseRawBody(req) {
   if (!(await c.req.json().catch(()=>({})))) return null;
   const raw = Buffer.isBuffer((await c.req.json().catch(()=>({})))) ? (await c.req.json().catch(()=>({}))).toString('utf8') : String((await c.req.json().catch(()=>({}))));
   try {
@@ -15,7 +15,7 @@ import { syncAllProducts,
   }
 }
 
-
+function createProductWebhookRoutes(resolveAuthenticatedShop) {
   const router = new Hono();
 
   router.post('/sync', async (c) => {

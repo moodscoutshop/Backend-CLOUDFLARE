@@ -12,7 +12,7 @@ import logger from '../utils/logger.js';
 
 const VALID_STATUS = ['open', 'resolved', 'ignored'];
 
-
+function createAdminReportRoutes(getClient) {
   const router = new Hono();
   router.use(verifyAdmin);
 
