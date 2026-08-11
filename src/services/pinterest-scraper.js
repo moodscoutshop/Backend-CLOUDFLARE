@@ -99,9 +99,7 @@ async function extractPinterestImagesFast(url, maxImages = 16) {
 
     const html = await response.text();
     
-    if (html.includes('/login') || html.includes('accounts.google.com')) {
-      throw new Error('Pinterest requires login for this board');
-    }
+
 
     const pwsMatch = html.match(/<script\s+id="__PWS_DATA__"\s+type="application\/json">([^<]+)<\/script>/);
     
