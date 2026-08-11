@@ -39,7 +39,8 @@ export function createGetClient(env) {
       query: async (text, params) => {
         // neon() tagged-template returns raw rows. For compatibility with
         // pg's Client.query() (which returns { rows, rowCount }), we wrap it.
-        if (!sql) throw new Error("Database not configured. Please set DB_CONNECTION_STRING in your Cloudflare environment variables.");`n        const rows = await sql(text, params || []);
+        if (!sql) throw new Error("Database not configured. Please set DB_CONNECTION_STRING in your Cloudflare environment variables.");
+        const rows = await sql(text, params || []);
         return { rows, rowCount: rows.length };
       },
 
@@ -63,7 +64,8 @@ export function createPool(env) {
 
   return {
     query: async (text, params) => {
-      if (!sql) throw new Error("Database not configured. Please set DB_CONNECTION_STRING in your Cloudflare environment variables.");`n        const rows = await sql(text, params || []);
+      if (!sql) throw new Error("Database not configured. Please set DB_CONNECTION_STRING in your Cloudflare environment variables.");
+      const rows = await sql(text, params || []);
       return { rows, rowCount: rows.length };
     },
   };
