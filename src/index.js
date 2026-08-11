@@ -35,19 +35,27 @@ app.use('*', async (c, next) => {
 });
 
 // Configure CORS
-app.use('*', cors({
-  origin: (origin) => {
-    const allowed = [
-      'https://www.moodscout.shop',
-      'https://moodscout.shop',
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-    ];
-    if (origin && allowed.includes(origin)) return origin;
-    return 'https://moodscout.shop';
-  },
-  credentials: true,
-}));
+app.use('*', async (c, next) => {
+  const corsMiddleware = cors({
+    origin: (origin) => {
+      const allowed = [
+        'https://www.moodscout.shop',
+        'https://moodscout.shop',
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        'https://frontend-cloudflare.moodscoutshop.workers.dev'
+      ];
+      if (!origin) return 'https://moodscout.shop';
+      if (allowed.includes(origin)) return origin;
+      if (origin.endsWith('.pages.dev') || origin.endsWith('.workers.dev')) return origin;
+      if (c.env && c.env.FRONTEND_URL === origin) return origin;
+      
+      return 'https://moodscout.shop';
+    },
+    credentials: true,
+  });
+  return corsMiddleware(c, next);
+});
 
 // Global error handler
 app.onError(async (err, c) => {
