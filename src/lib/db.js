@@ -17,7 +17,8 @@ import { neon } from '@neondatabase/serverless';
  * @returns {Function} getClient - async () => client wrapper
  */
 export function createGetClient(env) {
-  const sql = neon(env.DB_CONNECTION_STRING);
+  const connectionString = env.DB_CONNECTION_STRING || (typeof process !== 'undefined' ? process.env.DB_CONNECTION_STRING : undefined);
+  let sql = null;
 
   /**
    * Returns a lightweight client wrapper compatible with existing code that
