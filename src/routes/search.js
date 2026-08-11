@@ -29,6 +29,8 @@ function sendProgress(stream, step, progress, message, extra = {}) {
 // GET /api/search/stream
 search.get('/stream', async (c) => {
   const query = c.req.query('query');
+  console.log(`[Search] New SSE stream request received for query: ${query}`);
+  
   const precisionSearch = (() => {
     const raw = String(c.req.query('precision') || '').toLowerCase();
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
