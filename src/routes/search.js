@@ -78,7 +78,7 @@ search.get('/stream', async (c) => {
           await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: [], total_products: 0, message: 'No keywords found' }) });
         } else {
           await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'products', message: `Finding products on eBay...` }) });
-          const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4 });
+          const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4, env: c.env });
           const products = (ebayResult.products || []).filter(p => !['gift card'].some(t => (p.name||'').toLowerCase().includes(t)));
           
           if (products.length === 0) {
@@ -86,8 +86,8 @@ search.get('/stream', async (c) => {
           } else {
             await stream.writeSSE({
               event: 'products_basic',
-              data: JSON.stringify({ products, total_products: products.length, ebay_widget: generateEbayWidgetEmbed(products) })
-            });
+              data: JSON.stringify({ products, total_products: products.length, ebay_widget: generateEbayWidgetEmbed(products, {}, c.env) })
+            }, {}, c.env);
 
             await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'search', message: `Scoring...` }) });
             for (let i = 0; i < products.length; i++) {
@@ -102,7 +102,7 @@ search.get('/stream', async (c) => {
         }
       } else {
         await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'search', message: `Searching eBay for "${query}"...` }) });
-        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: [query], productsPerKeyword: 12 });
+        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: [query], productsPerKeyword: 12, env: c.env });
         const products = ebayResult.products || [];
 
         if (products.length === 0) {
@@ -110,9 +110,9 @@ search.get('/stream', async (c) => {
         } else {
           await stream.writeSSE({
             event: 'products_basic',
-            data: JSON.stringify({ products, total_products: products.length, ebay_widget: generateEbayWidgetEmbed(products) })
+            data: JSON.stringify({ products, total_products: products.length, ebay_widget: generateEbayWidgetEmbed(products, {}, c.env) })
           });
-          for (let i = 0; i < products.length; i++) {
+          for (let i = 0; i < products.length; i++, {}, c.env) {
             const score = Math.max(50, 100 - (i * 5));
             await stream.writeSSE({
               event: 'product_score',
@@ -194,7 +194,7 @@ search.post('/stream-images', async (c) => {
         await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: [], total_products: 0, message: 'No keywords found' }) });
       } else {
         await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'products', message: `Finding products on eBay...` }) });
-        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4 });
+        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4, env: c.env });
         const products = (ebayResult.products || []).filter(p => !['gift card'].some(t => (p.name||'').toLowerCase().includes(t)));
         
         if (products.length === 0) {
@@ -203,10 +203,10 @@ search.post('/stream-images', async (c) => {
           const productsWithQuery = products.map((p, i) => ({ ...p, _index: i, search_query: p.search_query || searchKeywords.join(' '), image: p.image || NO_IMAGE_PLACEHOLDER }));
           await stream.writeSSE({
             event: 'products_basic',
-            data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery) })
+            data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery, {}, c.env) })
           });
 
-          for (let i = 0; i < productsWithQuery.length; i++) {
+          for (let i = 0; i < productsWithQuery.length; i++, {}, c.env) {
             const scoring = calculateProductScore(productsWithQuery[i], analysis);
             await stream.writeSSE({
               event: 'product_score',
@@ -270,15 +270,15 @@ search.post('/from-images', async (c) => {
         await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: [], total_products: 0, message: 'No keywords found' }) });
       } else {
         await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'products', message: `Searching eBay...` }) });
-        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4 });
+        const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords: searchKeywords, productsPerKeyword: 4, env: c.env });
         const products = (ebayResult.products || []).filter(p => !['gift card'].some(t => (p.name||'').toLowerCase().includes(t)));
         
         if (products.length === 0) {
           await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: [], total_products: 0 }) });
         } else {
           const productsWithQuery = products.map((p, i) => ({ ...p, _index: i, search_query: p.search_query || searchKeywords.join(' '), image: p.image || NO_IMAGE_PLACEHOLDER }));
-          await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery) }) });
-          for (let i = 0; i < productsWithQuery.length; i++) {
+          await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery, {}, c.env) }) });
+          for (let i = 0; i < productsWithQuery.length; i++, {}, c.env) {
             const scoring = calculateProductScore(productsWithQuery[i], analysis);
             await stream.writeSSE({ event: 'product_score', data: JSON.stringify({ index: i, url: productsWithQuery[i].url, id: productsWithQuery[i].id, match_score: scoring.finalScore, score_breakdown: scoring.breakdown }) });
           }
@@ -306,17 +306,17 @@ search.post('/from-keywords', async (c) => {
     const startTime = Date.now();
     try {
       await stream.writeSSE({ event: 'status', data: JSON.stringify({ step: 'search', message: `Searching eBay...` }) });
-      const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords, productsPerKeyword: 4 });
+      const ebayResult = await searchProductsHybridByKeywords({ shop: access.context?.shopId, keywords, productsPerKeyword: 4, env: c.env });
       const products = (ebayResult.products || []).filter(p => !['gift card'].some(t => (p.name||'').toLowerCase().includes(t)));
       
       if (products.length === 0) {
         await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: [], total_products: 0 }) });
       } else {
         const productsWithQuery = products.map((p, i) => ({ ...p, _index: i, search_query: p.search_query || keywords.join(' '), image: p.image || NO_IMAGE_PLACEHOLDER }));
-        await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery) }) });
+        await stream.writeSSE({ event: 'products_basic', data: JSON.stringify({ products: productsWithQuery, total_products: productsWithQuery.length, ebay_widget: generateEbayWidgetEmbed(productsWithQuery, {}, c.env) }) });
         for (let i = 0; i < productsWithQuery.length; i++) {
           let scoring;
-          if (analysisData && analysisData.contents) {
+          if (analysisData && analysisData.contents, {}, c.env) {
             scoring = calculateProductScore(productsWithQuery[i], analysisData);
           } else {
             const score = Math.max(50, 100 - (i * 5));
@@ -365,7 +365,7 @@ search.post('/deep-fetch', async (c) => {
     const allowedDepths = [4, 8, 12, 20];
     const perKeyword = allowedDepths.includes(Number(productsPerKeyword)) ? Number(productsPerKeyword) : 4;
 
-    const result = await searchProductsHybridByKeywords({ shop: context.shopId, keywords, productsPerKeyword: perKeyword, keywordOffsetMap });
+    const result = await searchProductsHybridByKeywords({ shop: context.shopId, keywords, productsPerKeyword: perKeyword, keywordOffsetMap, env: c.env });
     let scoredProducts = result.products || [];
     if (analysis && (analysis.contents || analysis.color_palette)) {
       scoredProducts = scoredProducts.map(product => {
