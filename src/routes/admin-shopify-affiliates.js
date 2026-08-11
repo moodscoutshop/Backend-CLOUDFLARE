@@ -12,10 +12,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
       const applications = await shopifyAffiliateService.listApplications(client, {
         status: c.req.query('status') || undefined,
       });
-      c.json({ applications });
+      return c.json({ applications });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] applications error:', error.message);
-      c.json({ error: 'Failed to list applications.' }, 500);
+      return c.json({ error: 'Failed to list applications.' }, 500);
     } finally {
       
     }
@@ -30,10 +30,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
         adminNotes: (await c.req.json().catch(()=>({})))?.adminNotes,
         adminUsername: c.get('admin')?.username || 'admin',
       });
-      c.json({ success: true, application });
+      return c.json({ success: true, application });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] review error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -43,10 +43,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
     const client = c.env.DB;
     try {
       const developers = await shopifyAffiliateService.listDevelopers(client);
-      c.json({ developers });
+      return c.json({ developers });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] developers error:', error.message);
-      c.json({ error: 'Failed to list developers.' }, 500);
+      return c.json({ error: 'Failed to list developers.' }, 500);
     } finally {
       
     }
@@ -59,10 +59,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
         userId: Number(c.req.param('userId')),
         commissionRate: (await c.req.json().catch(()=>({})))?.commissionRate,
       });
-      c.json({ success: true, developer });
+      return c.json({ success: true, developer });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] commission error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -72,10 +72,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
     const client = c.env.DB;
     try {
       const attributions = await shopifyAffiliateService.listAttributions(client);
-      c.json({ attributions });
+      return c.json({ attributions });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] attributions error:', error.message);
-      c.json({ error: 'Failed to list attributions.' }, 500);
+      return c.json({ error: 'Failed to list attributions.' }, 500);
     } finally {
       
     }
@@ -89,7 +89,7 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
         referralCode: (await c.req.json().catch(()=>({})))?.referralCode || '',
         plan: (await c.req.json().catch(()=>({})))?.plan || 'pro',
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] attribution update error:', error.message);
       res.status(error.status || 400).json({ error: error.message });
@@ -102,10 +102,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
     const client = c.env.DB;
     try {
       const ledger = await shopifyAffiliateService.listLedger(client);
-      c.json({ ledger });
+      return c.json({ ledger });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] ledger error:', error.message);
-      c.json({ error: 'Failed to list ledger.' }, 500);
+      return c.json({ error: 'Failed to list ledger.' }, 500);
     } finally {
       
     }
@@ -123,10 +123,10 @@ import * as shopifyAffiliateService from '../services/shopify-affiliate-service.
         commissionAmount: (await c.req.json().catch(()=>({})))?.commissionAmount,
         notes: (await c.req.json().catch(()=>({})))?.notes,
       });
-      c.json({ success: true, entry });
+      return c.json({ success: true, entry });
     } catch (error) {
       console.error('[Admin Shopify Affiliates] manual ledger error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }

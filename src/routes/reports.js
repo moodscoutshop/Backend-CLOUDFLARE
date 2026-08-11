@@ -56,11 +56,11 @@ function rateLimited(ip) {
           b.context && typeof b.context === 'object' ? b.context : {},
         ]
       );
-      c.json({ success: true }, 201);
+      return c.json({ success: true }, 201);
     } catch (error) {
       // Never let reporting failures cascade — log and return ok-ish.
       logger.error('❌ Failed to save error report:', error.message);
-      c.json({ success: false }, 200);
+      return c.json({ success: false }, 200);
     } finally {
       
     }

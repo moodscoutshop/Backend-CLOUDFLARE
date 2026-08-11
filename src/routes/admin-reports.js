@@ -33,10 +33,10 @@ const VALID_STATUS = ['open', 'resolved', 'ignored'];
           LIMIT $${params.length}`,
         params
       );
-      c.json({ reports: result.rows });
+      return c.json({ reports: result.rows });
     } catch (error) {
       logger.error('❌ Admin reports list error:', error.message);
-      c.json({ error: 'Failed to load reports' }, 500);
+      return c.json({ error: 'Failed to load reports' }, 500);
     } finally {
       
     }
@@ -53,10 +53,10 @@ const VALID_STATUS = ['open', 'resolved', 'ignored'];
            COUNT(*) FILTER (WHERE type = 'auto')::int AS auto_reports
          FROM error_reports`
       );
-      c.json(result.rows[0]);
+      return c.json(result.rows[0]);
     } catch (error) {
       logger.error('❌ Admin reports stats error:', error.message);
-      c.json({ error: 'Failed to load stats' }, 500);
+      return c.json({ error: 'Failed to load stats' }, 500);
     } finally {
       
     }
@@ -72,10 +72,10 @@ const VALID_STATUS = ['open', 'resolved', 'ignored'];
         [status, c.req.param('id')]
       );
       if (result.rows.length === 0) return c.json({ error: 'Report not found' }, 404);
-      c.json({ report: result.rows[0] });
+      return c.json({ report: result.rows[0] });
     } catch (error) {
       logger.error('❌ Admin report update error:', error.message);
-      c.json({ error: 'Failed to update report' }, 500);
+      return c.json({ error: 'Failed to update report' }, 500);
     } finally {
       
     }
@@ -85,10 +85,10 @@ const VALID_STATUS = ['open', 'resolved', 'ignored'];
     const client = c.env.DB;
     try {
       await client.query('DELETE FROM error_reports WHERE id = $1', [c.req.param('id')]);
-      c.json({ success: true });
+      return c.json({ success: true });
     } catch (error) {
       logger.error('❌ Admin report delete error:', error.message);
-      c.json({ error: 'Failed to delete report' }, 500);
+      return c.json({ error: 'Failed to delete report' }, 500);
     } finally {
       
     }

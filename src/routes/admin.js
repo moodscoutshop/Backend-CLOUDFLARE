@@ -69,14 +69,14 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         client.query(`SELECT COUNT(*) as total FROM searches WHERE created_at >= CURRENT_DATE`),
       ]);
 
-      c.json({
+      return c.json({
         total_users: parseInt(usersResult.rows[0].total),
         total_searches: parseInt(searchesResult.rows[0].total),
         searches_today: parseInt(todayResult.rows[0].total),
       });
     } catch (error) {
       console.error('❌ Admin overview error:', error.message);
-      c.json({ error: 'Failed to get overview' }, 500);
+      return c.json({ error: 'Failed to get overview' }, 500);
     } finally {
       
     }
@@ -103,7 +103,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
 
       const countResult = await client.query('SELECT COUNT(*) as total FROM users');
 
-      c.json({
+      return c.json({
         users: result.rows,
         total: parseInt(countResult.rows[0].total),
         limit,
@@ -111,7 +111,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       });
     } catch (error) {
       console.error('❌ Admin users error:', error.message);
-      c.json({ error: 'Failed to list users' }, 500);
+      return c.json({ error: 'Failed to list users' }, 500);
     } finally {
       
     }
@@ -134,10 +134,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         [userId, limit, offset]
       );
 
-      c.json({ searches: result.rows });
+      return c.json({ searches: result.rows });
     } catch (error) {
       console.error('❌ Admin user history error:', error.message);
-      c.json({ error: 'Failed to get user history' }, 500);
+      return c.json({ error: 'Failed to get user history' }, 500);
     } finally {
       
     }
@@ -182,14 +182,14 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
          ORDER BY date DESC`
       );
 
-      c.json({
+      return c.json({
         search_types: typeResult.rows,
         top_keywords: keywordResult.rows,
         daily_searches: dailyResult.rows,
       });
     } catch (error) {
       console.error('❌ Admin analytics error:', error.message);
-      c.json({ error: 'Failed to get analytics' }, 500);
+      return c.json({ error: 'Failed to get analytics' }, 500);
     } finally {
       
     }
@@ -200,9 +200,9 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
     console.log('🧹 Admin triggered cache clear — refreshing data cache');
     try {
       await dataCache.warmup();
-      c.json({ cleared: true, message: 'Data cache refreshed from database' });
+      return c.json({ cleared: true, message: 'Data cache refreshed from database' });
     } catch (err) {
-      c.json({ cleared: false, message: 'Cache warmup failed: ' + err.message });
+      return c.json({ cleared: false, message: 'Cache warmup failed: ' + err.message });
     }
   });
 
@@ -216,7 +216,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       logs = logs.filter(l => l.level === level);
     }
 
-    c.json({
+    return c.json({
       logs: logs.slice(-limit),
       total: logs.length
     });
@@ -245,10 +245,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         return c.json({ error: 'User not found' }, 404);
       }
 
-      c.json({ success: true, user: result.rows[0] });
+      return c.json({ success: true, user: result.rows[0] });
     } catch (error) {
       console.error('❌ Update role error:', error.message);
-      c.json({ error: 'Failed to update role' }, 500);
+      return c.json({ error: 'Failed to update role' }, 500);
     } finally {
       
     }
@@ -263,10 +263,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       const offset = parseInt(c.req.query('offset')) || 0;
 
       const result = await referralService.listApplications(client, { status, limit, offset });
-      c.json(result);
+      return c.json(result);
     } catch (error) {
       console.error('❌ List applications error:', error.message);
-      c.json({ error: 'Failed to list applications' }, 500);
+      return c.json({ error: 'Failed to list applications' }, 500);
     } finally {
       
     }
@@ -282,10 +282,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         adminNotes,
         adminUsername: c.get('admin')?.username || 'admin',
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Review application error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -300,10 +300,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       const customId = c.req.query('customId') || null;
 
       const result = await epnService.getRawTransactions(client, { limit, offset, customId });
-      c.json(result);
+      return c.json(result);
     } catch (error) {
       console.error('❌ Get transactions error:', error.message);
-      c.json({ error: 'Failed to get transactions' }, 500);
+      return c.json({ error: 'Failed to get transactions' }, 500);
     } finally {
       
     }
@@ -319,10 +319,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         startDate: startDate || undefined,
         endDate: endDate || undefined,
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Import transactions error:', error.message);
-      c.json({ error: error.message }, 500);
+      return c.json({ error: error.message }, 500);
     } finally {
       
     }
@@ -333,10 +333,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
     try {
       const { startDate, endDate } = req.query;
       const summary = await epnService.getTransactionSummary(client, { startDate, endDate });
-      c.json({ summary });
+      return c.json({ summary });
     } catch (error) {
       console.error('❌ Transaction summary error:', error.message);
-      c.json({ error: 'Failed to get transaction summary' }, 500);
+      return c.json({ error: 'Failed to get transaction summary' }, 500);
     } finally {
       
     }
@@ -346,10 +346,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
   router.get('/epn/reports', async (c) => {
     try {
       const reports = await epnService.listAvailableReports();
-      c.json({ reports, count: reports.length });
+      return c.json({ reports, count: reports.length });
     } catch (error) {
       console.error('❌ List ePN reports error:', error.message);
-      c.json({ error: error.message }, 500);
+      return c.json({ error: error.message }, 500);
     }
   });
 
@@ -372,10 +372,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         }
       }
 
-      c.json({ withdrawals });
+      return c.json({ withdrawals });
     } catch (error) {
       console.error('❌ List withdrawals error:', error.message);
-      c.json({ error: 'Failed to list withdrawals' }, 500);
+      return c.json({ error: 'Failed to list withdrawals' }, 500);
     } finally {
       
     }
@@ -390,10 +390,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         userId: parseInt(c.req.param('id')),
         mode,
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Update user withdrawal mode error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -411,10 +411,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         adminUsername: c.get('admin')?.username || 'admin',
         paymentReference,
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Process withdrawal error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -430,10 +430,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         adminUsername: c.get('admin')?.username || 'admin',
         adminNotes: adminNotes || 'Batch approved by admin',
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Approve all withdrawals error:', error.message);
-      c.json({ error: 'Failed to batch approve withdrawals' }, 500);
+      return c.json({ error: 'Failed to batch approve withdrawals' }, 500);
     } finally {
       
     }
@@ -444,10 +444,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
     const client = c.env.DB;
     try {
       const withdrawals = await shopifyAffiliateService.listDeveloperWithdrawals(client, { status: c.req.query('status') || null });
-      c.json({ withdrawals });
+      return c.json({ withdrawals });
     } catch (error) {
       console.error('List Shopify developer withdrawals error:', error.message);
-      c.json({ error: 'Failed to list Shopify developer withdrawals.' }, 500);
+      return c.json({ error: 'Failed to list Shopify developer withdrawals.' }, 500);
     } finally {
       
     }
@@ -461,10 +461,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         withdrawalId: Number.parseInt(c.req.param('id'), 10), status, adminNotes,
         adminUsername: c.get('admin')?.username || 'admin', paymentReference,
       });
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('Process Shopify developer withdrawal error:', error.message);
-      c.json({ error: error.message }, 400);
+      return c.json({ error: error.message }, 400);
     } finally {
       
     }
@@ -476,10 +476,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
     const client = c.env.DB;
     try {
       const settings = await referralService.getSystemSettings(client);
-      c.json({ settings });
+      return c.json({ settings });
     } catch (error) {
       console.error('❌ Get settings error:', error.message);
-      c.json({ error: 'Failed to get settings' }, 500);
+      return c.json({ error: 'Failed to get settings' }, 500);
     } finally {
       
     }
@@ -499,10 +499,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       });
       // Sync the updated setting into cache
       dataCache.updateSetting(key, String(value));
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Update setting error:', error.message);
-      c.json({ error: 'Failed to update setting' }, 500);
+      return c.json({ error: 'Failed to update setting' }, 500);
     } finally {
       
     }
@@ -524,7 +524,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
         client.query('SELECT COALESCE(SUM(commission_amount), 0) as total FROM commission_ledger'),
       ]);
 
-      c.json({
+      return c.json({
         total_creators: parseInt(creatorsResult.rows[0].total),
         pending_applications: parseInt(pendingAppsResult.rows[0].total),
         pending_withdrawals: parseInt(pendingWithdrawalsResult.rows[0].total),
@@ -532,7 +532,7 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
       });
     } catch (error) {
       console.error('❌ Referral overview error:', error.message);
-      c.json({ error: 'Failed to get referral overview' }, 500);
+      return c.json({ error: 'Failed to get referral overview' }, 500);
     } finally {
       
     }
@@ -543,10 +543,10 @@ console.warn = (...args) => { captureLog('warn', args); originalWarn.apply(conso
     const client = c.env.DB;
     try {
       const influencers = await referralService.listInfluencers(client);
-      c.json({ influencers });
+      return c.json({ influencers });
     } catch (error) {
       console.error('❌ List influencers error:', error.message);
-      c.json({ error: 'Failed to list influencers' }, 500);
+      return c.json({ error: 'Failed to list influencers' }, 500);
     } finally {
       
     }

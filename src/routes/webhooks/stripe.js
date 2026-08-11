@@ -68,7 +68,7 @@ import * as stripeService from '../../services/stripe-service.js';
           console.log(`Unhandled event type ${event.type}`);
       }
 
-      c.json({ received: true });
+      return c.json({ received: true });
     } catch (error) {
       console.error('❌ Webhook Handler DB error:', error.message);
       c.text('Webhook DB handling error', 500);

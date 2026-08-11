@@ -85,10 +85,10 @@ function normalizeTags(tags) {
            FROM blog_posts
           ORDER BY updated_at DESC`
       );
-      c.json({ posts: result.rows });
+      return c.json({ posts: result.rows });
     } catch (error) {
       logger.error('❌ Admin blog list error:', error.message);
-      c.json({ error: 'Failed to load posts' }, 500);
+      return c.json({ error: 'Failed to load posts' }, 500);
     } finally {
       
     }
@@ -100,10 +100,10 @@ function normalizeTags(tags) {
     try {
       const result = await client.query('SELECT * FROM blog_posts WHERE id = $1', [c.req.param('id')]);
       if (result.rows.length === 0) return c.json({ error: 'Post not found' }, 404);
-      c.json({ post: result.rows[0] });
+      return c.json({ post: result.rows[0] });
     } catch (error) {
       logger.error('❌ Admin blog get error:', error.message);
-      c.json({ error: 'Failed to load post' }, 500);
+      return c.json({ error: 'Failed to load post' }, 500);
     } finally {
       
     }
@@ -137,10 +137,10 @@ function normalizeTags(tags) {
         ]
       );
       logger.info(`✅ Blog post created: ${slug}`);
-      c.json({ post: result.rows[0] }, 201);
+      return c.json({ post: result.rows[0] }, 201);
     } catch (error) {
       logger.error('❌ Admin blog create error:', error.message);
-      c.json({ error: 'Failed to create post' }, 500);
+      return c.json({ error: 'Failed to create post' }, 500);
     } finally {
       
     }
@@ -196,10 +196,10 @@ function normalizeTags(tags) {
         ]
       );
       logger.info(`✅ Blog post updated: ${slug}`);
-      c.json({ post: result.rows[0] });
+      return c.json({ post: result.rows[0] });
     } catch (error) {
       logger.error('❌ Admin blog update error:', error.message);
-      c.json({ error: 'Failed to update post' }, 500);
+      return c.json({ error: 'Failed to update post' }, 500);
     } finally {
       
     }
@@ -221,10 +221,10 @@ function normalizeTags(tags) {
         `UPDATE blog_posts SET status = $1, published_at = $2, updated_at = NOW() WHERE id = $3 RETURNING *`,
         [status, publishedAt, c.req.param('id')]
       );
-      c.json({ post: result.rows[0] });
+      return c.json({ post: result.rows[0] });
     } catch (error) {
       logger.error('❌ Admin blog status error:', error.message);
-      c.json({ error: 'Failed to update status' }, 500);
+      return c.json({ error: 'Failed to update status' }, 500);
     } finally {
       
     }
@@ -237,10 +237,10 @@ function normalizeTags(tags) {
       const result = await client.query('DELETE FROM blog_posts WHERE id = $1 RETURNING id', [c.req.param('id')]);
       if (result.rows.length === 0) return c.json({ error: 'Post not found' }, 404);
       logger.info(`✅ Blog post deleted: ${c.req.param('id')}`);
-      c.json({ success: true });
+      return c.json({ success: true });
     } catch (error) {
       logger.error('❌ Admin blog delete error:', error.message);
-      c.json({ error: 'Failed to delete post' }, 500);
+      return c.json({ error: 'Failed to delete post' }, 500);
     } finally {
       
     }

@@ -39,10 +39,10 @@ import logger from '../utils/logger.js';
         `SELECT COUNT(*)::int AS total FROM blog_posts WHERE status = 'published'`
       );
 
-      c.json({ posts: result.rows, total: countResult.rows[0].total });
+      return c.json({ posts: result.rows, total: countResult.rows[0].total });
     } catch (error) {
       logger.error('❌ Blog list error:', error.message);
-      c.json({ error: 'Failed to load blog posts' }, 500);
+      return c.json({ error: 'Failed to load blog posts' }, 500);
     } finally {
       
     }
@@ -58,10 +58,10 @@ import logger from '../utils/logger.js';
           WHERE status = 'published'
           ORDER BY COALESCE(published_at, created_at) DESC`
       );
-      c.json({ posts: result.rows });
+      return c.json({ posts: result.rows });
     } catch (error) {
       logger.error('❌ Blog nav error:', error.message);
-      c.json({ error: 'Failed to load blog navigation' }, 500);
+      return c.json({ error: 'Failed to load blog navigation' }, 500);
     } finally {
       
     }
@@ -81,10 +81,10 @@ import logger from '../utils/logger.js';
       if (result.rows.length === 0) {
         return c.json({ error: 'Post not found' }, 404);
       }
-      c.json({ post: result.rows[0] });
+      return c.json({ post: result.rows[0] });
     } catch (error) {
       logger.error('❌ Blog post error:', error.message);
-      c.json({ error: 'Failed to load blog post' }, 500);
+      return c.json({ error: 'Failed to load blog post' }, 500);
     } finally {
       
     }

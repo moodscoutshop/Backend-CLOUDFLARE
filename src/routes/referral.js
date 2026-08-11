@@ -61,10 +61,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         cookieUserId: userId ? null : cookieUserId,
       });
 
-      c.json({ settings });
+      return c.json({ settings });
     } catch (error) {
       console.error('❌ Get referral settings error:', error.message);
-      c.json({ error: 'Failed to get referral settings' }, 500);
+      return c.json({ error: 'Failed to get referral settings' }, 500);
     } finally {
       
     }
@@ -94,10 +94,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         referralCode,
       });
 
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Set referral code error:', error.message);
-      c.json({ error: 'Failed to set referral code' }, 500);
+      return c.json({ error: 'Failed to set referral code' }, 500);
     } finally {
       
     }
@@ -113,7 +113,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       const { cookieUserId } = (await c.req.json().catch(()=>({})));
 
       // Respond immediately — non-critical write
-      c.json({ success: true });
+      return c.json({ success: true });
 
       // Async DB write (fire-and-forget)
       dataCache.asyncWrite(async (pool) => {
@@ -138,7 +138,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
     } catch (error) {
       console.error('❌ Mark modal seen error:', error.message);
       if (!res.headersSent) {
-        c.json({ error: 'Failed to mark modal seen' }, 500);
+      return c.json({ error: 'Failed to mark modal seen' }, 500);
       }
     }
   });
@@ -162,10 +162,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         await referralService.migrateGuestSettings(client, { userId, cookieUserId });
       }
 
-      c.json({ success: true });
+      return c.json({ success: true });
     } catch (error) {
       console.error('❌ Migrate referral settings error:', error.message);
-      c.json({ error: 'Failed to migrate settings' }, 500);
+      return c.json({ error: 'Failed to migrate settings' }, 500);
     } finally {
       
     }
@@ -188,13 +188,13 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       const client = c.env.DB;
       try {
         const result = await referralService.verifyReferralCode(client, c.req.param('code'));
-        c.json(result);
+      return c.json(result);
       } finally {
         
       }
     } catch (error) {
       console.error('❌ Verify referral code error:', error.message);
-      c.json({ error: 'Failed to verify referral code' }, 500);
+      return c.json({ error: 'Failed to verify referral code' }, 500);
     }
   });
 
@@ -235,10 +235,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         reason,
       });
 
-      c.json({ success: true, application });
+      return c.json({ success: true, application });
     } catch (error) {
       console.error('❌ Creator application error:', error.message);
-      c.json({ error: error.message, code: error.code }, 400);
+      return c.json({ error: error.message, code: error.code }, 400);
     } finally {
       
     }
@@ -258,10 +258,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       if (!userId) return c.json({ error: 'User not found' }, 404);
 
       const applications = await referralService.getUserApplications(client, userId);
-      c.json({ applications });
+      return c.json({ applications });
     } catch (error) {
       console.error('❌ Get applications error:', error.message);
-      c.json({ error: 'Failed to get applications' }, 500);
+      return c.json({ error: 'Failed to get applications' }, 500);
     } finally {
       
     }
@@ -289,7 +289,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       req.dbUser = user;
       next();
     } catch (error) {
-      c.json({ error: 'Authorization check failed' }, 500);
+      return c.json({ error: 'Authorization check failed' }, 500);
     } finally {
       
     }
@@ -302,10 +302,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
     const client = c.env.DB;
     try {
       const code = await referralService.getCreatorReferralCode(client, req.dbUser.id);
-      c.json({ code });
+      return c.json({ code });
     } catch (error) {
       console.error('❌ Get creator code error:', error.message);
-      c.json({ error: 'Failed to get creator code' }, 500);
+      return c.json({ error: 'Failed to get creator code' }, 500);
     } finally {
       
     }
@@ -338,10 +338,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         });
       }
 
-      c.json({ success: true, ...result });
+      return c.json({ success: true, ...result });
     } catch (error) {
       console.error('❌ Set creator code error:', error.message);
-      c.json({ error: error.message, code: error.code }, 400);
+      return c.json({ error: error.message, code: error.code }, 400);
     } finally {
       
     }
@@ -356,10 +356,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       // Process any new commissions first
       await referralService.processCommissions(client, req.dbUser.id);
       const earnings = await referralService.getCreatorEarnings(client, req.dbUser.id);
-      c.json({ earnings });
+      return c.json({ earnings });
     } catch (error) {
       console.error('❌ Get earnings error:', error.message);
-      c.json({ error: 'Failed to get earnings' }, 500);
+      return c.json({ error: 'Failed to get earnings' }, 500);
     } finally {
       
     }
@@ -377,10 +377,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         startDate: startDate || undefined,
         endDate:   endDate   || undefined,
       });
-      c.json({ chartData });
+      return c.json({ chartData });
     } catch (error) {
       console.error('\u274c Get chart data error:', error.message);
-      c.json({ error: 'Failed to get chart data' }, 500);
+      return c.json({ error: 'Failed to get chart data' }, 500);
     } finally {
       
     }
@@ -399,10 +399,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         creatorUserId: req.dbUser.id,
         amount: parseFloat(amount),
       });
-      c.json({ success: true, withdrawal });
+      return c.json({ success: true, withdrawal });
     } catch (error) {
       console.error('❌ Withdrawal request error:', error.message);
-      c.json({ error: error.message, code: error.code }, 400);
+      return c.json({ error: error.message, code: error.code }, 400);
     } finally {
       
     }
@@ -451,10 +451,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         refreshUrl: `${baseUrl}${returnPath}?settings=payment&connect=refresh`,
         returnUrl: callbackUrl,
       });
-      c.json({ success: true, url: link.url });
+      return c.json({ success: true, url: link.url });
     } catch (error) {
       console.error('Stripe Connect onboarding error:', error.message);
-      c.json({ error: error.message || 'Unable to start payout setup.' }, 400);
+      return c.json({ error: error.message || 'Unable to start payout setup.' }, 400);
     } finally {
       
     }
@@ -471,10 +471,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         return c.json({ connected: false, payouts_enabled: false, details_submitted: false });
       }
       const status = await stripeService.getAccountStatus(accountId);
-      c.json({ connected: true, account_id: accountId, ...status });
+      return c.json({ connected: true, account_id: accountId, ...status });
     } catch (error) {
       console.error('Stripe Connect status error:', error.message);
-      c.json({ error: error.message || 'Unable to retrieve payout setup status.' }, 400);
+      return c.json({ error: error.message || 'Unable to retrieve payout setup status.' }, 400);
     } finally {
       
     }
@@ -490,10 +490,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         return c.json({ error: 'Set up a payout method first.', code: 'payout_setup_required' }, 400);
       }
       const link = await stripeService.createExpressLoginLink(accountId.trim());
-      c.json({ success: true, url: link.url });
+      return c.json({ success: true, url: link.url });
     } catch (error) {
       console.error('Stripe Express management link error:', error.message);
-      c.json({ error: error.message || 'Unable to open payout settings.' }, 400);
+      return c.json({ error: error.message || 'Unable to open payout settings.' }, 400);
     } finally {
       
     }
@@ -508,10 +508,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       const withdrawals = await referralService.listWithdrawals(client, {
         creatorUserId: req.dbUser.id,
       });
-      c.json({ withdrawals });
+      return c.json({ withdrawals });
     } catch (error) {
       console.error('❌ List withdrawals error:', error.message);
-      c.json({ error: 'Failed to list withdrawals' }, 500);
+      return c.json({ error: 'Failed to list withdrawals' }, 500);
     } finally {
       
     }
@@ -526,7 +526,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       return c.json({ error: 'Manual Stripe account linking is no longer supported. Use Stripe Connect onboarding.' }, 410);
     } catch (error) {
       console.error('❌ Save Stripe account error:', error.message);
-      c.json({ error: 'Failed to save Stripe account' }, 500);
+      return c.json({ error: 'Failed to save Stripe account' }, 500);
     } finally {
       
     }
@@ -549,10 +549,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
 
       const unreadOnly = c.req.query('unread') === 'true';
       const result = await referralService.getNotifications(client, userId, { unreadOnly });
-      c.json(result);
+      return c.json(result);
     } catch (error) {
       console.error('❌ Get notifications error:', error.message);
-      c.json({ error: 'Failed to get notifications' }, 500);
+      return c.json({ error: 'Failed to get notifications' }, 500);
     } finally {
       
     }
@@ -570,10 +570,10 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
 
       const { notificationIds } = (await c.req.json().catch(()=>({})));
       await referralService.markNotificationsRead(client, userId, notificationIds);
-      c.json({ success: true });
+      return c.json({ success: true });
     } catch (error) {
       console.error('❌ Mark notifications read error:', error.message);
-      c.json({ error: 'Failed to mark notifications read' }, 500);
+      return c.json({ error: 'Failed to mark notifications read' }, 500);
     } finally {
       
     }
@@ -607,7 +607,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
         cooldownDays = parseInt(systemSettings.referral_code_cooldown_days?.value) || 90;
       }
 
-      c.json({
+      return c.json({
         user: {
           id: user.id,
           role: user.role,
@@ -619,7 +619,7 @@ const isValidConnectAccountId = (value) => typeof value === 'string' && /^acct_[
       });
     } catch (error) {
       console.error('❌ Get profile error:', error.message);
-      c.json({ error: 'Failed to get profile' }, 500);
+      return c.json({ error: 'Failed to get profile' }, 500);
     } finally {
       
     }

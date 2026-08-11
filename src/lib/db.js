@@ -19,6 +19,9 @@ import { neon } from '@neondatabase/serverless';
 export function createGetClient(env) {
   const connectionString = env.DB_CONNECTION_STRING || (typeof process !== 'undefined' ? process.env.DB_CONNECTION_STRING : undefined);
   let sql = null;
+  if (connectionString) {
+    sql = neon(connectionString);
+  }
 
   /**
    * Returns a lightweight client wrapper compatible with existing code that
